@@ -167,6 +167,32 @@ def test_rainyun_browser_session_falls_back_when_system_chromedriver_exits(monke
     assert len(calls) == 2
 
 
+def test_browser_session_close_removes_isolated_profile(monkeypatch, tmp_path):
+    session, config_cls = _import_rainyun_session()
+    config = config_cls(
+        rainyun_user="test",
+        rainyun_pwd="secret",
+        rainyun_api_key="",
+        display_name="test",
+        cookie_file="",
+    )
+    profile = tmp_path / "rainyun_chrome_profile"
+    profile.mkdir()
+    (profile / "SingletonLock").write_text("lock")
+    browser = session.BrowserSession(config, linux=False)
+    browser.user_data_dir = str(profile)
+    browser.driver = SimpleNamespaceQuit()
+    browser.close()
+    assert browser.driver is None
+    assert browser.user_data_dir == ""
+    assert not profile.exists()
+
+
+class SimpleNamespaceQuit:
+    def quit(self):
+        return None
+
+
 def test_rainyun_chrome_instance_exited_is_browser_environment_error():
     session, _ = _import_rainyun_session()
     exc = RuntimeError("session not created: Chrome instance exited")

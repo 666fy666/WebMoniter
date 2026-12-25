@@ -43,7 +43,7 @@ async def test_probe_domain_skips_unresolvable_host(monkeypatch):
 @pytest.mark.asyncio
 async def test_probe_recent_domains_returns_primary_without_fallback(monkeypatch):
     async def probe_domain(session, domain):
-        assert domain == "ikuuu.win"
+        assert domain == "ikuuu.top"
         return ikuuu_checkin._DomainProbeResult(domain, 100, 123, "login-form")
 
     async def unexpected_probe_domains(session, candidates):
@@ -54,13 +54,13 @@ async def test_probe_recent_domains_returns_primary_without_fallback(monkeypatch
 
     result = await ikuuu_checkin._probe_recent_domains(object())
 
-    assert result == "ikuuu.win"
+    assert result == "ikuuu.top"
 
 
 @pytest.mark.asyncio
 async def test_extract_domain_returns_recent_domain_before_fetching_notice(monkeypatch):
     async def recent_domain(session):
-        return "ikuuu.win"
+        return "ikuuu.top"
 
     async def unexpected_fetch(session, url):
         raise AssertionError("notice pages should not be fetched when a recent domain works")
@@ -71,26 +71,26 @@ async def test_extract_domain_returns_recent_domain_before_fetching_notice(monke
 
     result = await ikuuu_checkin._extract_ikuuu_domain()
 
-    assert result == "ikuuu.win"
+    assert result == "ikuuu.top"
 
 
 @pytest.mark.asyncio
 async def test_extract_domain_uses_verified_cache_before_recent_probe(monkeypatch):
     async def probe_domain(session, domain):
-        assert domain == "ikuuu.win"
+        assert domain == "ikuuu.top"
         return ikuuu_checkin._DomainProbeResult(domain, 100, 88, "login-form")
 
     async def unexpected_recent(session):
         raise AssertionError("recent domains should not be probed when cache works")
 
-    monkeypatch.setattr(ikuuu_checkin, "_load_cached_ikuuu_domain", lambda: "ikuuu.win")
+    monkeypatch.setattr(ikuuu_checkin, "_load_cached_ikuuu_domain", lambda: "ikuuu.top")
     monkeypatch.setattr(ikuuu_checkin, "_probe_domain", probe_domain)
     monkeypatch.setattr(ikuuu_checkin, "_probe_recent_domains", unexpected_recent)
     monkeypatch.setattr(ikuuu_checkin, "_save_cached_ikuuu_domain", lambda domain, source: None)
 
     result = await ikuuu_checkin._extract_ikuuu_domain()
 
-    assert result == "ikuuu.win"
+    assert result == "ikuuu.top"
 
 
 @pytest.mark.asyncio
@@ -100,7 +100,7 @@ async def test_extract_domain_retry_intermediate_failures_are_not_warnings(caplo
     async def discover():
         nonlocal calls
         calls += 1
-        return "ikuuu.win" if calls == 2 else None
+        return "ikuuu.top" if calls == 2 else None
 
     async def sleep(seconds):
         return None
@@ -111,14 +111,14 @@ async def test_extract_domain_retry_intermediate_failures_are_not_warnings(caplo
     with caplog.at_level(logging.WARNING):
         result = await ikuuu_checkin._extract_ikuuu_domain_with_retry()
 
-    assert result == "ikuuu.win"
+    assert result == "ikuuu.top"
     assert calls == 2
     assert "域名发现失败" not in caplog.text
 
 
 def test_origin_body_domain_candidates_are_decoded():
     body = (
-        '<script>arr = ["ikuuu.co", "ikuuu.win"];</script>'
+        '<script>arr = ["ikuuu.co", "ikuuu.top"];</script>'
         '<input id="email" name="email"><input id="password" name="password">'
     )
     encoded = base64.b64encode(body.encode()).decode()
@@ -132,7 +132,7 @@ def test_origin_body_domain_candidates_are_decoded():
     )
 
     assert candidates["ikuuu.co"] >= 1
-    assert candidates["ikuuu.win"] >= 1
+    assert candidates["ikuuu.top"] >= 1
 
 
 def test_auto_snap_chromedriver_stub_is_debug_only(caplog, monkeypatch):
@@ -199,3 +199,72 @@ def test_ikuuu_chrome_instance_exited_is_browser_environment_error():
     exc = RuntimeError("session not created: Chrome instance exited")
 
     assert ikuuu_checkin._is_webdriver_environment_error(exc)
+
+
+class _ProbeResponse:
+    def __init__(self, text: str, url: str, status: int = 200):
+        self._text = text
+        self.url = url
+        self.status = status
+
+    async def text(self, errors: str = "ignore") -> str:
+        return self._text
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
+class _ProbeSession:
+    def __init__(self, response: _ProbeResponse):
+        self.response = response
+
+    def get(self, *args, **kwargs):
+        return self.response
+
+
+@pytest.mark.asyncio
+async def test_probe_domain_accepts_origin_body_login_form(monkeypatch):
+    body = '<input id="email" name="email"><input id="password" name="password">'
+    encoded = base64.b64encode(body.encode()).decode()
+    html = f'<script>var originBody = "{encoded}";</script>'
+
+    async def resolvable(host: str, port: int) -> bool:
+        return True
+
+    monkeypatch.setattr(ikuuu_checkin, "_ikuuu_host_resolves", resolvable)
+    result = await ikuuu_checkin._probe_domain(
+        _ProbeSession(_ProbeResponse(html, "https://ikuuu.top/auth/login")),
+        "ikuuu.top",
+    )
+
+    assert result is not None
+    assert result.domain == "ikuuu.top"
+    assert result.reason == "login-form"
+
+
+@pytest.mark.asyncio
+async def test_probe_domain_rejects_notice_page(monkeypatch):
+    html = "<title>iKuuuVPN最新域名 2026-09-11</title><p>ikuuu.top ikuuu.pw</p>"
+
+    async def resolvable(host: str, port: int) -> bool:
+        return True
+
+    monkeypatch.setattr(ikuuu_checkin, "_ikuuu_host_resolves", resolvable)
+    result = await ikuuu_checkin._probe_domain(
+        _ProbeSession(_ProbeResponse(html, "https://ikuuu.win/auth/login")),
+        "ikuuu.win",
+    )
+
+    assert result is None
+
+
+def test_primary_and_fallback_domains_prefer_current_login_hosts():
+    assert ikuuu_checkin._IKUUU_PRIMARY_DOMAIN == "ikuuu.top"
+    assert ikuuu_checkin._IKUUU_FAST_FALLBACK_DOMAINS[:3] == (
+        "ikuuu.pw",
+        "ikuuu.org",
+        "ikuuu.ch",
+    )

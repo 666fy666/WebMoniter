@@ -76,6 +76,33 @@ class RecognitionFailedError(RuntimeError):
     """本题未找到完整匹配，可以刷新换题；模型和依赖错误不能这样重试。"""
 
 
+def looks_like_icon_challenge(
+    urls: tuple[str, ...] | list[str], prompts: list[bytes] | None = None
+) -> bool:
+    """图标点选的提示图位于 /icon/ 路径，文字匹配模型会给出错误点击。"""
+    del prompts
+    return any("/icon/" in str(url).lower() for url in urls)
+
+
+def _prompt_glyph_bounds(rgba):
+    """极验提示图可能是透明底黑字，也可能是不透明黑边配透明字形。"""
+    import numpy as np
+
+    alpha = np.asarray(rgba.getchannel("A"))
+    if alpha.size == 0:
+        return None
+    border = np.concatenate([alpha[0], alpha[-1], alpha[:, 0], alpha[:, -1]])
+    if float((border > 200).mean()) > 0.55:
+        mask = alpha < 160
+    else:
+        mask = alpha >= 80
+    rows = np.where(mask.any(axis=1))[0]
+    cols = np.where(mask.any(axis=0))[0]
+    if len(rows) == 0 or len(cols) == 0:
+        return None
+    return int(cols[0]), int(rows[0]), int(cols[-1]) + 1, int(rows[-1]) + 1
+
+
 def _letterbox(rgb, shape, fill, interpolation):
     import cv2
     import numpy as np
@@ -111,7 +138,7 @@ class WordRecognizer:
     def select(self, background: bytes, prompts: list[bytes]) -> list[tuple[float, float]]:
         import cv2
         import numpy as np
-        from PIL import Image, ImageOps
+        from PIL import Image
 
         if len(prompts) != 3:
             raise ValueError("当前仅支持三个提示字的顺序点选")
@@ -171,11 +198,11 @@ class WordRecognizer:
             if not (1 <= image.width <= 512 and 1 <= image.height <= 512):
                 raise ValueError("文字提示图尺寸异常")
             rgba = image.convert("RGBA")
-            rgb = Image.new("RGB", rgba.size, "white")
-            rgb.paste(rgba, mask=rgba.getchannel("A"))
-            bounds = ImageOps.invert(rgb.convert("L")).getbbox()
+            bounds = _prompt_glyph_bounds(rgba)
             if bounds is None:
                 raise RecognitionFailedError("本题提示字为空")
+            rgb = Image.new("RGB", rgba.size, "white")
+            rgb.paste(rgba, mask=rgba.getchannel("A"))
             queries.append(
                 _letterbox(np.asarray(rgb.crop(bounds)), (112, 112), 128, cv2.INTER_CUBIC)[0]
             )

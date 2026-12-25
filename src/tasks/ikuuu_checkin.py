@@ -33,7 +33,13 @@ from src.jobs.registry import register_task
 from src.jobs.task_outcome import TASK_FAILED, TASK_SUCCESS
 from src.push_channel.manager import UnifiedPushManager, build_push_manager
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours, parse_checkin_time
-from src.tasks.ikuuu_captcha import CaptchaSolver, IkuuuLoginRejectedError
+from src.tasks.ikuuu_captcha import (
+    CaptchaSolver,
+    IkuuuCaptchaResetError,
+    IkuuuLoginRejectedError,
+    _verified,
+    wait_for_geetest_overlay_gone,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -53,16 +59,19 @@ _IKUUU_USER_AGENT = (
 )
 _IKUUU_MAX_RETRIES = 5
 _IKUUU_RETRY_DELAY_SECONDS = 2
-_IKUUU_PRIMARY_DOMAIN = "ikuuu.win"
+_IKUUU_PRIMARY_DOMAIN = "ikuuu.top"
 _IKUUU_DOMAIN_CACHE_FILE = DATA_DIR / "ikuuu_domain_cache.json"
 _IKUUU_DOMAIN_CACHE_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
 
-# 当前登录页白名单里出现的实际域名；非白名单域名会被前端跳转到 ikuuu.win。
+# 当前公告页列出的登录域名优先；其余为历史上出现过的站点，探测时仍会校验登录表单。
 _IKUUU_LOGIN_PAGE_DOMAINS = (
+    "ikuuu.top",
+    "ikuuu.pw",
+    "ikuuu.org",
+    "ikuuu.ch",
     "ikuuu.win",
     "ikuuu.co",
     "ikuuu.ltd",
-    "ikuuu.org",
     "ikuuu.live",
     "ikuuu.one",
     "ikuuu.dev",
@@ -72,11 +81,8 @@ _IKUUU_LOGIN_PAGE_DOMAINS = (
     "ikuuu.boo",
     "ikuuu.fyi",
     "ikuuu.me",
-    "ikuuu.pw",
-    "ikuuu.top",
     "ikuuu.de",
     "ikuuu.nl",
-    "ikuuu.ch",
 )
 _IKUUU_LEGACY_DOMAINS = (
     "ikuuu.pro",
@@ -85,12 +91,13 @@ _IKUUU_LEGACY_DOMAINS = (
 )
 _IKUUU_RECENT_DOMAINS = tuple(dict.fromkeys((*_IKUUU_LOGIN_PAGE_DOMAINS, *_IKUUU_LEGACY_DOMAINS)))
 _IKUUU_FAST_FALLBACK_DOMAINS = (
+    "ikuuu.pw",
+    "ikuuu.org",
+    "ikuuu.ch",
     "ikuuu.eu",
     "ikuuu.de",
     "ikuuu.fyi",
     "ikuuu.nl",
-    "ikuuu.org",
-    "ikuuu.pw",
 )
 
 # ikuuu 历史使用过的 TLD，按首字母分组
@@ -331,19 +338,19 @@ async def _probe_domain(session: aiohttp.ClientSession, domain: str) -> _DomainP
                 return None
 
             has_login_form = any(
-                ('id="email"' in body or 'name="email"' in body or "email" in body)
-                and ('id="password"' in body or 'name="password"' in body or "password" in body)
+                ('id="email"' in body or 'name="email"' in body)
+                and ('id="password"' in body or 'name="password"' in body)
                 for body in bodies
             )
-            is_domain_notice = any("ikuuuvpn" in body and "2019-2026" in body for body in bodies)
+            is_domain_notice = any(
+                ("最新域名" in body or "ikuuuvpn" in body) and "2019-2026" in body
+                for body in bodies
+            )
 
-            if has_login_form:
+            if has_login_form and not is_domain_notice:
                 return _DomainProbeResult(domain, 100, elapsed_ms, "login-form")
 
-            if final_domain == domain and not is_domain_notice and resp.status in {200, 301, 302}:
-                return _DomainProbeResult(domain, 60, elapsed_ms, f"http-{resp.status}")
-
-            if final_domain and final_domain != domain:
+            if final_domain and final_domain != domain and not is_domain_notice:
                 return _DomainProbeResult(final_domain, 55, elapsed_ms, f"redirect:{domain}")
 
     except Exception as exc:  # noqa: BLE001
@@ -663,6 +670,28 @@ class _IkuuuBrowserUnavailableError(RuntimeError):
     """浏览器或 WebDriver 环境缺失，重试域名无法恢复。"""
 
 
+def _dom_has(driver, selector: str) -> bool:
+    try:
+        return bool(driver.find_elements("css selector", selector))
+    except Exception:
+        return False
+
+
+def _visible_login_form(driver) -> bool:
+    for selector in ('input[name="email"]', 'input[type="password"]'):
+        try:
+            elements = driver.find_elements("css selector", selector)
+        except Exception:
+            continue
+        for element in elements:
+            try:
+                if element.is_displayed():
+                    return True
+            except Exception:
+                continue
+    return False
+
+
 def _authenticated_user_page(driver, cfg: CheckinConfig) -> bool:
     current = urlparse(driver.current_url)
     expected = urlparse(cfg.user_page_url)
@@ -670,17 +699,43 @@ def _authenticated_user_page(driver, cfg: CheckinConfig) -> bool:
         return False
     if current.path != "/user" and not current.path.startswith("/user/"):
         return False
-    return any(
-        element.is_displayed()
-        for element in driver.find_elements(
-            "css selector", 'a[href="/auth/logout"], a[href$="/auth/logout"]'
-        )
+    if _visible_login_form(driver) or _visible_login_challenge(driver):
+        return False
+    logout_selector = (
+        'a[href="/auth/logout"], a[href$="/auth/logout"], '
+        'a[href="/user/logout"], a[href$="/user/logout"]'
     )
+    dashboard_selector = '#checkin, a[href="/user/checkin"], [onclick*="checkin"], .checkin'
+    return _dom_has(driver, logout_selector) or _dom_has(driver, dashboard_selector)
+
+
+def _visible_login_challenge(driver) -> str | None:
+    """识别登录后的二次验证阶段；这些步骤需要人工完成，无法用邮箱密码自动继续。"""
+    checks = (
+        ('[id="2fa-form"]', "账号开启了二步验证，当前无法自动完成登录"),
+        ("#email-verification-form", "登录需要邮箱验证码，当前无法自动完成登录"),
+        (".reverse-email-verify-form", "登录需要向站点发送验证邮件，当前无法自动完成登录"),
+    )
+    for selector, message in checks:
+        try:
+            elements = driver.find_elements("css selector", selector)
+        except Exception:
+            continue
+        for element in elements:
+            try:
+                if element.is_displayed():
+                    return message
+            except Exception:
+                continue
+    return None
 
 
 def _login_completed(driver, cfg: CheckinConfig, solver: CaptchaSolver) -> bool:
     if _authenticated_user_page(driver, cfg):
         return True
+    extra_challenge = _visible_login_challenge(driver)
+    if extra_challenge:
+        raise IkuuuLoginRejectedError(extra_challenge)
     for element in driver.find_elements(
         "css selector", ".swal2-html-container, .swal-text, .alert-danger, .invalid-feedback"
     ):
@@ -696,7 +751,8 @@ def _login_completed(driver, cfg: CheckinConfig, solver: CaptchaSolver) -> bool:
             )
         ):
             raise IkuuuLoginRejectedError("站点拒绝登录，请检查账号、密码或账号状态")
-    solver.solve_if_present(driver)
+    if not _verified(driver):
+        solver.solve_if_present(driver)
     return False
 
 
@@ -914,6 +970,33 @@ def _create_ikuuu_webdriver(webdriver, service_cls, options, chrome_bin: str | N
     raise _IkuuuBrowserUnavailableError("无法初始化 Chrome WebDriver")
 
 
+def _click_login_submit(driver, wait) -> None:
+    """验证通过后极验遮罩可能仍挡住登录按钮，先等待再点击。"""
+    from selenium.common.exceptions import ElementClickInterceptedException
+    from selenium.webdriver.common.by import By
+    from selenium.webdriver.support import expected_conditions
+
+    wait_for_geetest_overlay_gone(driver)
+    button = wait.until(
+        expected_conditions.element_to_be_clickable((By.CSS_SELECTOR, 'button[type="submit"]'))
+    )
+    driver.execute_script(
+        "arguments[0].scrollIntoView({block: 'center', inline: 'nearest'});", button
+    )
+    try:
+        button.click()
+        return
+    except ElementClickInterceptedException:
+        logger.debug("ikuuu签到：登录按钮被遮罩拦截，等待后重试")
+    time.sleep(0.4)
+    wait_for_geetest_overlay_gone(driver)
+    try:
+        button.click()
+    except ElementClickInterceptedException:
+        logger.debug("ikuuu签到：登录按钮仍被拦截，改用脚本点击")
+        driver.execute_script("arguments[0].click();", button)
+
+
 def _login_and_get_cookie_sync(cfg: CheckinConfig) -> str | None:
     """通过浏览器登录站点并获取 Cookie。"""
     logger.debug("ikuuu签到：使用账号 %s 登录", _mask_email(cfg.email))
@@ -942,6 +1025,7 @@ def _login_and_get_cookie_sync(cfg: CheckinConfig) -> str | None:
     options.add_argument(f"--user-agent={_IKUUU_USER_AGENT}")
     options.add_experimental_option("excludeSwitches", ["enable-automation"])
     options.add_experimental_option("useAutomationExtension", False)
+    options.add_experimental_option("prefs", {"intl.accept_languages": "zh-CN,zh;q=0.9"})
 
     chrome_bin = _default_chrome_binary()
     if chrome_bin:
@@ -966,58 +1050,79 @@ def _login_and_get_cookie_sync(cfg: CheckinConfig) -> str | None:
                 """
             },
         )
+        try:
+            driver.execute_cdp_cmd("Network.enable", {})
+            driver.execute_cdp_cmd(
+                "Network.setExtraHTTPHeaders",
+                {"headers": {"Accept-Language": "zh-CN,zh;q=0.9"}},
+            )
+        except Exception as exc:
+            logger.debug("ikuuu签到：设置中文请求头失败：%s", exc)
 
         wait = WebDriverWait(driver, 20)
-        logger.debug("ikuuu签到：打开登录页 %s", cfg.login_url)
-        driver.get(cfg.login_url)
-
-        email_input = wait.until(
-            expected_conditions.presence_of_element_located((By.CSS_SELECTOR, "#email"))
-        )
-        password_input = wait.until(
-            expected_conditions.presence_of_element_located((By.CSS_SELECTOR, "#password"))
-        )
-        email_input.clear()
-        email_input.send_keys(cfg.email)
-        password_input.clear()
-        password_input.send_keys(cfg.password)
-
-        solver = CaptchaSolver()
-        try:
-            verify_button = WebDriverWait(driver, 5).until(
-                expected_conditions.element_to_be_clickable(
-                    (By.CSS_SELECTOR, ".geetest_btn_click, .geetest_holder")
+        for captcha_attempt in range(1, _IKUUU_MAX_RETRIES + 1):
+            if captcha_attempt > 1:
+                logger.info(
+                    "ikuuu签到：图标题或刷新未换题，重载登录页后重试（%d/%d）",
+                    captcha_attempt,
+                    _IKUUU_MAX_RETRIES,
                 )
+            logger.debug("ikuuu签到：打开登录页 %s", cfg.login_url)
+            driver.get(cfg.login_url)
+
+            email_input = wait.until(
+                expected_conditions.presence_of_element_located((By.CSS_SELECTOR, "#email"))
             )
-            verify_button.click()
-            logger.debug("ikuuu签到：已点击验证按钮")
-            solver.solve_if_present(driver, wait_for_challenge=True)
-        except TimeoutException:
-            logger.debug("ikuuu签到：未发现验证按钮，继续提交登录")
+            password_input = wait.until(
+                expected_conditions.presence_of_element_located((By.CSS_SELECTOR, "#password"))
+            )
+            email_input.clear()
+            email_input.send_keys(cfg.email)
+            password_input.clear()
+            password_input.send_keys(cfg.password)
 
-        solver.solve_if_present(driver)
-        wait.until(
-            expected_conditions.element_to_be_clickable((By.CSS_SELECTOR, 'button[type="submit"]'))
-        ).click()
-        try:
-            wait.until(lambda browser: _login_completed(browser, cfg, solver))
-        except TimeoutException as exc:
-            raise IkuuuLoginRejectedError(
-                "登录超时：未确认进入已认证用户页面；可能存在未完成的验证码或站点页面变化"
-            ) from exc
+            solver = CaptchaSolver()
+            try:
+                try:
+                    verify_button = WebDriverWait(driver, 5).until(
+                        expected_conditions.element_to_be_clickable(
+                            (By.CSS_SELECTOR, ".geetest_btn_click, .geetest_holder")
+                        )
+                    )
+                    verify_button.click()
+                    logger.debug("ikuuu签到：已点击验证按钮")
+                    solver.solve_if_present(driver, wait_for_challenge=True)
+                except TimeoutException:
+                    logger.debug("ikuuu签到：未发现验证按钮，继续提交登录")
 
-        cookies = driver.get_cookies()
-        cookie_string = "; ".join(
-            f"{cookie['name']}={cookie['value']}"
-            for cookie in cookies
-            if cookie.get("name") and cookie.get("value") is not None
-        )
-        if not cookie_string:
-            logger.error("ikuuu签到：浏览器登录后未获取到 Cookie")
-            return None
+                if not _verified(driver):
+                    solver.solve_if_present(driver)
+                _click_login_submit(driver, wait)
+                try:
+                    wait.until(lambda browser: _login_completed(browser, cfg, solver))
+                except TimeoutException as exc:
+                    raise IkuuuLoginRejectedError(
+                        "登录超时：未确认进入已认证用户页面；可能存在未完成的验证码或站点页面变化"
+                    ) from exc
+            except IkuuuCaptchaResetError:
+                if captcha_attempt >= _IKUUU_MAX_RETRIES:
+                    logger.warning("ikuuu签到：图标题挑战连续无法换题，交由外层登录重试")
+                    return None
+                continue
 
-        logger.debug("ikuuu签到：浏览器登录完成，已获取 Cookie")
-        return cookie_string
+            cookies = driver.get_cookies()
+            cookie_string = "; ".join(
+                f"{cookie['name']}={cookie['value']}"
+                for cookie in cookies
+                if cookie.get("name") and cookie.get("value") is not None
+            )
+            if not cookie_string:
+                logger.error("ikuuu签到：浏览器登录后未获取到 Cookie")
+                return None
+
+            logger.debug("ikuuu签到：浏览器登录完成，已获取 Cookie")
+            return cookie_string
+        return None
 
     except (_IkuuuBrowserUnavailableError, IkuuuLoginRejectedError):
         raise
@@ -1057,9 +1162,13 @@ async def _login_and_get_cookie(session: aiohttp.ClientSession, cfg: CheckinConf
                     from src.tasks.ikuuu_captcha import IkuuuCaptchaUnavailableError
 
                     raise IkuuuCaptchaUnavailableError("验证码模型或挑战不可用") from exc
-                if exc.kind == "IkuuuLoginRejectedError":
+                if exc.kind == "IkuuuCaptchaResetError":
+                    logger.warning("ikuuu签到：验证码需要重新打开或重载登录页，准备重试")
+                    cookie = None
+                elif exc.kind == "IkuuuLoginRejectedError":
                     raise IkuuuLoginRejectedError("验证码或账号验证失败") from exc
-                raise _IkuuuBrowserUnavailableError("浏览器环境不可用") from exc
+                else:
+                    raise _IkuuuBrowserUnavailableError("浏览器环境不可用") from exc
         except IkuuuLoginRejectedError:
             # 验证码或账号错误不是域名错误，交给调用者推送具体原因。
             raise
@@ -1096,6 +1205,21 @@ async def _login_and_get_cookie(session: aiohttp.ClientSession, cfg: CheckinConf
     return None
 
 
+def _interpret_checkin_payload(data: dict[str, Any]) -> tuple[bool, str]:
+    """解析 /user/checkin JSON。成功一般为 ret=1；已签到常见于 ret=0 且文案包含已签到。"""
+    msg = str(data.get("msg") or "未知结果")
+    ret = data.get("ret")
+    already_checked = any(marker in msg for marker in ("已经签到", "已签到", "明日再来"))
+    success_markers = ("签到成功", "获得了", "获得")
+    if already_checked:
+        return True, msg
+    if ret in {1, "1"}:
+        return True, msg
+    if ret in {0, "0"} and any(marker in msg for marker in success_markers):
+        return True, msg
+    return False, msg
+
+
 async def _checkin(
     session: aiohttp.ClientSession, cfg: CheckinConfig, cookie: str
 ) -> tuple[bool, str]:
@@ -1107,23 +1231,28 @@ async def _checkin(
             cfg.checkin_url.rsplit("/checkin", 1)[0] if "/checkin" in cfg.checkin_url else ""
         ),
         "Cookie": cookie,
+        "X-Requested-With": "XMLHttpRequest",
+        "Accept": "application/json, text/javascript, */*; q=0.01",
     }
 
     try:
-        async with session.post(cfg.checkin_url, headers=headers) as resp:
+        async with session.post(cfg.checkin_url, headers=headers, allow_redirects=False) as resp:
+            location = str(resp.headers.get("Location") or "")
+            if resp.status in {301, 302, 303, 307, 308} or "/auth/login" in location:
+                logger.error("ikuuu签到：签到接口跳转到登录页，Cookie 可能已失效")
+                return False, "签到失败：登录状态无效，请重新登录"
             try:
                 data: dict[str, Any] = await resp.json(content_type=None)
             except Exception as exc:  # noqa: BLE001
                 logger.error("ikuuu签到：解析签到响应失败：%s", exc, exc_info=True)
                 return False, "解析签到响应失败"
 
-        msg = str(data.get("msg") or "未知结果")
-        if data.get("ret") == 1:
-            logger.info("ikuuu签到：✅ 签到成功：%s", msg)
-            return True, msg
-
-        if "已经签到" in msg or "已签到" in msg:
-            logger.info("ikuuu签到：ℹ️ 今日已签到：%s", msg)
+        ok, msg = _interpret_checkin_payload(data)
+        if ok:
+            if any(marker in msg for marker in ("已经签到", "已签到", "明日再来")):
+                logger.info("ikuuu签到：ℹ️ 今日已签到：%s", msg)
+            else:
+                logger.info("ikuuu签到：✅ 签到成功：%s", msg)
             return True, msg
 
         logger.error("ikuuu签到：❌ 签到失败：%s", msg)

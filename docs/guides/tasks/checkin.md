@@ -83,7 +83,7 @@ weibo_chaohua:
 
 **配置节点**：`checkin`
 **默认时间**：08:00
-**认证方式**：邮箱 + 密码。域名自动从 ikuuu.club 发现，无需配置 URL。支持多账号。
+**认证方式**：邮箱 + 密码。域名自动从 ikuuu.club 等公告页发现，当前主站为 `ikuuu.top`，无需配置 URL。支持多账号。登录页仍使用 `#email` / `#password` 与极验；若账号开启二步验证、邮箱验证码或反向邮件验证，任务会明确失败并提示。签到接口仍为 `POST /user/checkin`。
 **部署说明**：登录会启动浏览器处理验证流程；Docker 请使用 **`docker/Dockerfile --target full`**、镜像标签 **`full`** 或 **`docker/docker-compose.full.yml`**。本地开发请使用 `uv sync --locked --extra rainyun` 并自备 Chromium/Chromedriver。
 
 ### 图片验证状态与验收记录
@@ -170,8 +170,9 @@ checkin:
 
 **配置节点**：`rainyun`
 **默认时间**：08:30
-**认证方式**：账号密码（Selenium + ddddocr，参考 [Rainyun-Qiandao](https://github.com/Jielumoon/Rainyun-Qiandao)）。**签到使用账号密码登录**，`api_key` 仅用于服务器到期自动续费（可选）。需安装 Chrome/Chromium 及 chromedriver。
-**部署说明**：默认 **`docker/Dockerfile` / `latest` 精简镜像**不含浏览器与雨云 Python 依赖；雨云请用 **`docker/Dockerfile --target full`**、镜像标签 **`full`** 或 **`docker/docker-compose.full.yml`**。本地开发：`uv sync --locked --extra rainyun` 并自备 Chromium。
+**认证方式**：账号密码（Selenium，参考 [Rainyun-Qiandao](https://github.com/Jielumoon/Rainyun-Qiandao)）。**签到使用账号密码登录**，`api_key` 仅用于服务器到期自动续费（可选）。需安装 Chrome/Chromium 及 chromedriver。
+当前官网流程：打开 `/account/reward/earn`，点击「去签到」，在弹窗中选择「500 积分」或抽奖券，然后完成 Cap 人机验证。登录字段仍为 `login-field` / `login-password`。Cap 需要有界面浏览器，Linux/Docker 会自动使用 Xvfb；请勿依赖无头模式。旧版「领取奖励」+ 腾讯验证码界面仍保留兼容。
+**部署说明**：默认 **`docker/Dockerfile` / `latest` 精简镜像**不含浏览器与雨云 Python 依赖；雨云请用 **`docker/Dockerfile --target full`**、镜像标签 **`full`** 或 **`docker/docker-compose.full.yml`**。完整镜像已包含 Xvfb。本地开发：`uv sync --locked --extra rainyun`，自备 Chromium，并在无显示器环境安装 Xvfb。
 **服务器自动续费**：签到完成后会检查游戏云服务器到期情况，剩余天数小于阈值且积分充足时自动续费 7 天。
 
 ### 配置项

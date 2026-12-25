@@ -1,4 +1,4 @@
-﻿"""页面对象封装（参考 Rainyun-Qiandao browser/pages.py）"""
+"""页面对象封装（参考 Rainyun-Qiandao browser/pages.py）"""
 
 import logging
 import re
@@ -10,8 +10,19 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.wait import WebDriverWait
 
+from src.tasks.rainyun.browser.cap import (
+    cap_dialog_visible,
+    handle_cap_if_present,
+    read_cap_failure,
+)
 from src.tasks.rainyun.browser.cookies import save_cookies
-from src.tasks.rainyun.browser.locators import XPATH_CONFIG
+from src.tasks.rainyun.browser.locators import (
+    DAILY_CHECKIN_MODAL_CSS,
+    DAILY_CHECKIN_REWARD_CSS,
+    DAILY_CHECKIN_STATUS_CSS,
+    DAILY_CHECKIN_TASK_CSS,
+    XPATH_CONFIG,
+)
 from src.tasks.rainyun.browser.session import RuntimeContext
 from src.tasks.rainyun.browser.urls import build_app_url
 
@@ -70,20 +81,34 @@ class LoginPage:
             return False
 
     def _handle_login_captcha(self, user_label: str, wait_seconds: int) -> bool:
-        try:
-            captcha_wait = WebDriverWait(self.ctx.driver, wait_seconds, poll_frequency=0.5)
-            captcha_wait.until(EC.visibility_of_element_located((By.ID, "tcaptcha_iframe_dy")))
-            logger.warning("用户 %s 触发验证码！", user_label)
-            self.ctx.driver.switch_to.frame("tcaptcha_iframe_dy")
-            if not self.captcha_handler(self.ctx):
-                logger.error("用户 %s 登录验证码识别失败", user_label)
-                return False
-            return True
-        except TimeoutException:
-            logger.info("用户 %s 未触发验证码", user_label)
-            return True
-        finally:
-            self.ctx.driver.switch_to.default_content()
+        deadline = time.time() + wait_seconds
+        while time.time() < deadline:
+            current_url = self.ctx.driver.current_url or ""
+            if "dashboard" in current_url:
+                return True
+            if cap_dialog_visible(self.ctx.driver):
+                logger.warning("用户 %s 登录触发 Cap 验证", user_label)
+                if not handle_cap_if_present(self.ctx.driver, wait_seconds=wait_seconds):
+                    logger.error("用户 %s 登录 Cap 验证失败", user_label)
+                    return False
+                return True
+            try:
+                frames = self.ctx.driver.find_elements(By.ID, "tcaptcha_iframe_dy")
+            except Exception:
+                frames = []
+            if frames:
+                logger.warning("用户 %s 触发验证码！", user_label)
+                try:
+                    self.ctx.driver.switch_to.frame("tcaptcha_iframe_dy")
+                    if not self.captcha_handler(self.ctx):
+                        logger.error("用户 %s 登录验证码识别失败", user_label)
+                        return False
+                    return True
+                finally:
+                    self.ctx.driver.switch_to.default_content()
+            time.sleep(0.4)
+        logger.info("用户 %s 未触发验证码", user_label)
+        return True
 
     def _wait_login_redirect(self) -> bool:
         wait_seconds = max(self.ctx.config.timeout, self._LOGIN_REDIRECT_WAIT_SECONDS)
@@ -200,6 +225,8 @@ class RewardPage:
         wait = WebDriverWait(self.ctx.driver, timeout, poll_frequency=0.5)
 
         def _probe(driver):
+            if driver.find_elements(By.CSS_SELECTOR, DAILY_CHECKIN_TASK_CSS):
+                return True
             if driver.find_elements(By.XPATH, XPATH_CONFIG["SIGN_IN_HEADER"]):
                 return True
             if driver.find_elements(By.XPATH, XPATH_CONFIG["SIGN_IN_CARD"]):
@@ -214,6 +241,125 @@ class RewardPage:
             return bool(wait.until(_probe))
         except TimeoutException:
             return False
+
+    def _element_text(self, element) -> str:
+        raw_text = (element.get_attribute("innerText") or element.text or "").strip()
+        return re.sub(r"\s+", " ", raw_text).strip()
+
+    def _daily_checkin_task_button(self):
+        try:
+            buttons = self.ctx.driver.find_elements(By.CSS_SELECTOR, DAILY_CHECKIN_TASK_CSS)
+        except Exception:
+            return None
+        for button in buttons:
+            try:
+                if button.is_displayed():
+                    return button
+            except Exception:
+                continue
+        return buttons[0] if buttons else None
+
+    def _new_daily_checkin_status(self) -> str:
+        button = self._daily_checkin_task_button()
+        if button is None:
+            return ""
+        return self._element_text(button)
+
+    def _click_element(self, element) -> None:
+        try:
+            element.click()
+        except Exception:
+            self.ctx.driver.execute_script("arguments[0].click();", element)
+
+    def _choose_daily_checkin_reward(self):
+        wait = WebDriverWait(self.ctx.driver, max(self.ctx.config.timeout, 10), poll_frequency=0.4)
+        wait.until(EC.visibility_of_element_located((By.CSS_SELECTOR, DAILY_CHECKIN_REWARD_CSS)))
+        rewards = self.ctx.driver.find_elements(By.CSS_SELECTOR, DAILY_CHECKIN_REWARD_CSS)
+        preferred = None
+        fallback = None
+        for reward in rewards:
+            text = self._element_text(reward)
+            if fallback is None:
+                fallback = reward
+            if "500" in text or "积分" in text:
+                preferred = reward
+                break
+        chosen = preferred or fallback
+        if chosen is None:
+            raise Exception("未找到每日签到奖励选项")
+        logger.info("选择签到奖励：%s", self._element_text(chosen) or "默认奖励")
+        self._click_element(chosen)
+        return chosen
+
+    def _handle_new_daily_checkin(self, user_label: str, start_points: int) -> dict | None:
+        button = self._daily_checkin_task_button()
+        if button is None:
+            return None
+        status_text = self._element_text(button)
+        if any(
+            pattern in status_text
+            for pattern in ("已完成", "已领取", "已签到", "明日再来", "明天再来")
+        ):
+            logger.info("用户 %s 今日已签到（检测到：%s），跳过", user_label, status_text)
+            current_points, earned = self._log_points(start_points)
+            return {"status": "already_signed", "current_points": current_points, "earned": earned}
+        if "需绑定" in status_text:
+            raise Exception("每日签到需要先绑定手机号或邮箱")
+        logger.info("用户 %s 打开每日签到弹窗", user_label)
+        self._click_element(button)
+        try:
+            WebDriverWait(
+                self.ctx.driver, max(self.ctx.config.timeout, 10), poll_frequency=0.4
+            ).until(EC.visibility_of_element_located((By.CSS_SELECTOR, DAILY_CHECKIN_MODAL_CSS)))
+        except TimeoutException:
+            logger.warning("用户 %s 未等到每日签到弹窗，继续尝试选择奖励", user_label)
+        modal_text = ""
+        try:
+            status_nodes = self.ctx.driver.find_elements(By.CSS_SELECTOR, DAILY_CHECKIN_STATUS_CSS)
+            if status_nodes:
+                modal_text = self._element_text(status_nodes[0])
+        except Exception:
+            modal_text = ""
+        if any(pattern in modal_text for pattern in ("明天再来", "已领取", "已完成")):
+            logger.info("用户 %s 今日已签到（弹窗状态：%s）", user_label, modal_text)
+            current_points, earned = self._log_points(start_points)
+            return {"status": "already_signed", "current_points": current_points, "earned": earned}
+        self._choose_daily_checkin_reward()
+        logger.info("用户 %s 处理 Cap 验证", user_label)
+        if not handle_cap_if_present(self.ctx.driver, wait_seconds=15, solve_seconds=50):
+            failure = read_cap_failure(self.ctx.driver)
+            raise Exception(failure or "每日签到 Cap 验证失败")
+        done_text = self._wait_new_daily_checkin_done()
+        if not done_text:
+            failure = read_cap_failure(self.ctx.driver)
+            raise Exception(failure or "Cap 验证后未检测到签到完成状态")
+        current_points, earned = self._log_points(start_points)
+        logger.info("用户 %s 签到成功（检测到：%s）", user_label, done_text)
+        return {"status": "signed", "current_points": current_points, "earned": earned}
+
+    def _wait_new_daily_checkin_done(self, timeout: int | None = None) -> str | None:
+        if timeout is None:
+            timeout = self._DAILY_SIGN_DONE_WAIT_SECONDS
+        wait = WebDriverWait(self.ctx.driver, timeout, poll_frequency=0.5)
+
+        def _done(_driver):
+            status_text = self._new_daily_checkin_status()
+            if any(pattern in status_text for pattern in ("已完成", "已领取", "已签到")):
+                return status_text
+            try:
+                nodes = self.ctx.driver.find_elements(By.CSS_SELECTOR, DAILY_CHECKIN_STATUS_CSS)
+            except Exception:
+                nodes = []
+            for node in nodes:
+                text = self._element_text(node)
+                if any(pattern in text for pattern in ("已领取", "明天再来", "签到成功")):
+                    return text
+            return False
+
+        try:
+            return wait.until(_done)
+        except TimeoutException:
+            return None
 
     def _get_daily_sign_header_text(self) -> str:
         try:
@@ -262,6 +408,9 @@ class RewardPage:
             self.ctx.driver.refresh()
             if not self._wait_daily_sign_section_ready(timeout=max(self.ctx.config.timeout, 15)):
                 raise Exception("奖励页加载超时：未找到每日签到模块")
+        new_flow_result = self._handle_new_daily_checkin(user_label, start_points)
+        if new_flow_result is not None:
+            return new_flow_result
         done_pattern = self._detect_daily_sign_done_pattern()
         if done_pattern:
             logger.info("用户 %s 今日已签到（检测到：%s），跳过", user_label, done_pattern)

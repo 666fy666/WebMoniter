@@ -11,7 +11,7 @@
 | 镜像 | 构建目标 | 包含能力 |
 |---|---|---|
 | slim | `--target slim` | 全部监控、推送与 HTTP 签到；不含浏览器/OCR |
-| full | `--target full` | slim + Chrome/Chromium、匹配驱动、OCR 和全部已使用模型 |
+| full | `--target full` | slim + Chrome/Chromium、匹配驱动、Xvfb、OCR 和全部已使用模型 |
 
 两个目标共用 `docker/Dockerfile`；默认目标为 slim。前端独立 Node 构建阶段，Python/uv 依赖构建阶段，运行层无 Node、uv、测试、截图和构建工具。基础镜像 digest、uv、浏览器/驱动和 Python 锁文件固定。模型随 full 镜像交付并校验 SHA-256，运行时不从网络下载。
 

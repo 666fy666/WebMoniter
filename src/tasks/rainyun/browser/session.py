@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -27,6 +28,49 @@ logger = logging.getLogger(__name__)
 
 class RainyunBrowserUnavailableError(RuntimeError):
     """浏览器环境缺失，重试无法自动恢复。"""
+
+
+_XVFB_PROCESS: subprocess.Popen | None = None
+
+
+def _display_socket(display: str) -> str:
+    number = display.lstrip(":").split(".", 1)[0]
+    return f"/tmp/.X11-unix/X{number}"
+
+
+def ensure_virtual_display() -> None:
+    """Cap 验证需要有界面浏览器；无 DISPLAY 或显示套接字失效时尝试启动 Xvfb。"""
+    global _XVFB_PROCESS
+    if os.name == "nt":
+        return
+    current = os.environ.get("DISPLAY", "").strip()
+    if current and os.path.exists(_display_socket(current)):
+        return
+    xvfb = shutil.which("Xvfb")
+    if not xvfb:
+        raise RainyunBrowserUnavailableError(
+            "雨云签到需要有界面浏览器完成 Cap 验证，请安装 Xvfb 或设置 DISPLAY"
+        )
+    display = current or os.environ.get("WEBMONITER_XVFB_DISPLAY", ":99")
+    if _XVFB_PROCESS is None or _XVFB_PROCESS.poll() is not None:
+        _XVFB_PROCESS = subprocess.Popen(
+            [xvfb, display, "-screen", "0", "1280x900x24", "-nolisten", "tcp"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        time_limit = 20
+        for _ in range(time_limit):
+            if _XVFB_PROCESS.poll() is not None:
+                raise RainyunBrowserUnavailableError("Xvfb 启动失败，无法为雨云签到提供虚拟显示")
+            socket_path = f"/tmp/.X11-unix/X{display.lstrip(':')}"
+            if os.path.exists(socket_path):
+                break
+            time.sleep(0.1)
+        else:
+            if _XVFB_PROCESS.poll() is not None:
+                raise RainyunBrowserUnavailableError("Xvfb 启动失败，无法为雨云签到提供虚拟显示")
+    os.environ["DISPLAY"] = display
+    logger.info("已为雨云签到启用虚拟显示 DISPLAY=%s", display)
 
 
 @dataclass
@@ -217,10 +261,16 @@ class BrowserSession:
         self.driver: WebDriver | None = None
         self.wait: WebDriverWait | None = None
         self.temp_dir: str = ""
+        self.user_data_dir: str = ""
 
     def start(self) -> tuple[WebDriver, WebDriverWait, str]:
-        driver = self._init_selenium()
-        self._apply_stealth(driver)
+        if self.linux:
+            ensure_virtual_display()
+        try:
+            driver = self._init_selenium()
+        except Exception:
+            self._cleanup_profile()
+            raise
         wait = WebDriverWait(driver, self.config.timeout)
         temp_dir = tempfile.mkdtemp(prefix="rainyun-")
         self.driver = driver
@@ -234,15 +284,66 @@ class BrowserSession:
                 self.driver.quit()
             except Exception:
                 pass
+            self.driver = None
+        self._cleanup_profile()
+
+    def _cleanup_profile(self) -> None:
+        if self.user_data_dir:
+            shutil.rmtree(self.user_data_dir, ignore_errors=True)
+            self.user_data_dir = ""
+
+    def _prepare_driver(self, driver: WebDriver) -> WebDriver:
+        """清理 ChromeDriver 标记，并固定中文语言。不改写 navigator.webdriver，避免 Cap 判定页面被篡改。"""
+        execute = getattr(driver, "execute_cdp_cmd", None)
+        if execute is None:
+            return driver
+        try:
+            execute(
+                "Page.addScriptToEvaluateOnNewDocument",
+                {
+                    "source": """
+                        const cleanCdc = () => {
+                            for (const key of Object.keys(window)) {
+                                if (key.includes('cdc_') || key.includes('$cdc_')) {
+                                    try { delete window[key]; } catch (e) {}
+                                }
+                            }
+                            for (const key of Object.keys(document)) {
+                                if (key.includes('cdc_') || key.includes('$cdc_')) {
+                                    try { delete document[key]; } catch (e) {}
+                                }
+                            }
+                        };
+                        cleanCdc();
+                        window.addEventListener('DOMContentLoaded', cleanCdc);
+                    """
+                },
+            )
+            execute("Network.enable", {})
+            execute(
+                "Network.setExtraHTTPHeaders",
+                {"headers": {"Accept-Language": "zh-CN,zh;q=0.9"}},
+            )
+        except Exception as exc:
+            logger.debug("雨云浏览器环境准备未完成: %s", exc)
+        return driver
 
     def _init_selenium(self) -> WebDriver:
         ops = Options()
         ops.add_argument("--no-sandbox")
+        ops.add_argument("--disable-blink-features=AutomationControlled")
+        ops.add_argument("--window-size=1280,900")
+        ops.add_argument("--lang=zh-CN")
+        ops.add_experimental_option("excludeSwitches", ["enable-automation"])
+        ops.add_experimental_option("useAutomationExtension", False)
+        ops.add_experimental_option("prefs", {"intl.accept_languages": "zh-CN,zh;q=0.9"})
+        # 每次会话使用独立资料目录，避免上次异常退出留下的 SingletonLock 让重试直接失败。
+        self._cleanup_profile()
+        self.user_data_dir = tempfile.mkdtemp(prefix="rainyun_chrome_")
+        ops.add_argument(f"--user-data-dir={self.user_data_dir}")
         if self.debug:
             ops.add_experimental_option("detach", True)
         if self.linux:
-            ops.add_argument("--headless")
-            ops.add_argument("--disable-gpu")
             ops.add_argument("--disable-dev-shm-usage")
         if self.config.chrome_low_memory:
             ops.add_argument("--disable-extensions")
@@ -282,7 +383,9 @@ class BrowserSession:
         )
         if driver_path:
             try:
-                return webdriver.Chrome(service=Service(driver_path), options=ops)
+                return self._prepare_driver(
+                    webdriver.Chrome(service=Service(driver_path), options=ops)
+                )
             except WebDriverException as e:
                 logger.warning(
                     "chromedriver %s 启动失败，将尝试 Selenium Manager: %s",
@@ -296,8 +399,10 @@ class BrowserSession:
             resolved = _resolve_chromedriver_via_manager(chrome_bin)
             try:
                 if resolved:
-                    return webdriver.Chrome(service=Service(resolved), options=ops)
-                return webdriver.Chrome(options=ops)
+                    return self._prepare_driver(
+                        webdriver.Chrome(service=Service(resolved), options=ops)
+                    )
+                return self._prepare_driver(webdriver.Chrome(options=ops))
             except SessionNotCreatedException as e:
                 if attempt == 0 and _is_chromedriver_version_mismatch(e):
                     logger.warning("chromedriver 与 Chrome 版本不匹配，清除缓存后重试: %s", e)
@@ -316,25 +421,9 @@ class BrowserSession:
         )
         if driver_path:
             try:
-                return webdriver.Chrome(service=Service(driver_path), options=ops)
+                return self._prepare_driver(
+                    webdriver.Chrome(service=Service(driver_path), options=ops)
+                )
             except WebDriverException as e:
                 raise RainyunBrowserUnavailableError(f"Chrome WebDriver 初始化失败: {e}") from e
         raise RuntimeError("无法初始化 Chrome WebDriver")
-
-    def _apply_stealth(self, driver: WebDriver) -> None:
-        stealth_paths = [
-            "stealth.min.js",
-            Path(__file__).resolve().parents[3] / "webUI" / "static" / "stealth.min.js",
-            Path(__file__).resolve().parents[1] / "stealth.min.js",
-            "tasks/rainyun/stealth.min.js",
-        ]
-        for p in stealth_paths:
-            if os.path.exists(p):
-                try:
-                    with open(p, encoding="utf-8") as f:
-                        js = f.read()
-                    driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {"source": js})
-                    logger.debug("已应用 stealth.min.js")
-                except Exception as e:
-                    logger.warning("应用 stealth.min.js 失败: %s", e)
-                return
