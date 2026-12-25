@@ -963,6 +963,7 @@ def _login_and_get_cookie_sync(cfg: CheckinConfig) -> str | None:
     options.add_argument(f"--user-agent={_IKUUU_USER_AGENT}")
     options.add_experimental_option("excludeSwitches", ["enable-automation"])
     options.add_experimental_option("useAutomationExtension", False)
+    options.add_experimental_option("prefs", {"intl.accept_languages": "zh-CN,zh;q=0.9"})
 
     chrome_bin = _default_chrome_binary()
     if chrome_bin:
@@ -987,6 +988,14 @@ def _login_and_get_cookie_sync(cfg: CheckinConfig) -> str | None:
                 """
             },
         )
+        try:
+            driver.execute_cdp_cmd("Network.enable", {})
+            driver.execute_cdp_cmd(
+                "Network.setExtraHTTPHeaders",
+                {"headers": {"Accept-Language": "zh-CN,zh;q=0.9"}},
+            )
+        except Exception as exc:
+            logger.debug("ikuuu签到：设置中文请求头失败：%s", exc)
 
         wait = WebDriverWait(driver, 20)
         logger.debug("ikuuu签到：打开登录页 %s", cfg.login_url)

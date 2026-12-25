@@ -25,9 +25,20 @@ class IkuuuCaptchaUnavailableError(IkuuuLoginRejectedError):
 
 def classify_prompt(text: str) -> CaptchaKind:
     compact = "".join(text.split())
+    lower = text.strip().lower()
     if "依次点击" in compact or "按顺序点击" in compact:
         return CaptchaKind.WORD
-    if "选" in compact and "图片" in compact:
+    if any(
+        phrase in lower
+        for phrase in (
+            "select in this order",
+            "click in order",
+            "in this order",
+            "click in this order",
+        )
+    ):
+        return CaptchaKind.WORD
+    if ("选" in compact and "图片" in compact) or ("select" in lower and "image" in lower):
         return CaptchaKind.NINE
     return CaptchaKind.UNKNOWN
 
@@ -128,7 +139,7 @@ def _read_snapshot(driver) -> Challenge | None:
             len(images),
             CaptchaKind.WORD,
         )
-    count = re.search(r"选\s*(\d+)", title)
+    count = re.search(r"(?:选|select)\s*(\d+)", title, re.IGNORECASE)
     items = panel.find_elements("css selector", ".geetest_item_img")
     prompts = panel.find_elements("css selector", ".geetest_ques_tips img")
     selected = panel.find_elements("css selector", ".geetest_item_ghost.geetest_selected")
@@ -148,7 +159,7 @@ def _read_snapshot(driver) -> Challenge | None:
     if match is None:
         raise IkuuuCaptchaUnavailableError("九宫格图片尚未加载")
     return Challenge(
-        re.sub(r"选\s*\d+", f"选 {total}", title),
+        re.sub(r"(?:选|select)\s*\d+", f"选 {total}", title, flags=re.IGNORECASE),
         match[1],
         prompts[0].get_attribute("src"),
         total,
@@ -192,7 +203,12 @@ def _result(driver, previous: Challenge) -> str | bool:
     if _verified(driver):
         return "success"
     for element in driver.find_elements("css selector", ".geetest_result_tips, .geetest_tip"):
-        if element.is_displayed() and any(x in element.text for x in ("失败", "重试", "错误")):
+        text = element.text or ""
+        lowered = text.lower()
+        if element.is_displayed() and (
+            any(token in text for token in ("失败", "重试", "错误"))
+            or any(token in lowered for token in ("fail", "retry", "error", "try again"))
+        ):
             return "failed"
     current = _snapshot(driver)
     if current is not None and current != previous:
@@ -200,12 +216,29 @@ def _result(driver, previous: Challenge) -> str | bool:
     return False
 
 
+def _challenge_urls(challenge: Challenge) -> tuple[str, ...]:
+    prompt = challenge.prompt
+    if isinstance(prompt, tuple):
+        return (challenge.background, *prompt)
+    return (challenge.background, prompt)
+
+
 def _predict_challenge(challenge: Challenge):
-    from src.tasks.ikuuu_recognition import recognize_nine, recognize_word
+    from src.tasks.ikuuu_recognition import (
+        RecognitionFailedError,
+        looks_like_icon_challenge,
+        recognize_nine,
+        recognize_word,
+    )
 
     background = _image_bytes(challenge.background)
     if challenge.kind == CaptchaKind.WORD:
-        return recognize_word(background, [_image_bytes(url) for url in challenge.prompt])
+        # 图标点选与文字点选共用“依次点击”提示。文字模型会给出错误坐标，
+        # 连续提交会触发极验锁定，因此识别前先换题。
+        if looks_like_icon_challenge(_challenge_urls(challenge)):
+            raise RecognitionFailedError("图标顺序点选不能按文字模型点击")
+        prompts = [_image_bytes(url) for url in challenge.prompt]
+        return recognize_word(background, prompts)
     return recognize_nine(background, _image_bytes(challenge.prompt), challenge.count)
 
 

@@ -23,7 +23,10 @@ def config():
     ("text", "kind"),
     [
         ("请在下图依次点击 月桂酸", CaptchaKind.WORD),
+        ("Select in this order", CaptchaKind.WORD),
+        ("Click in order", CaptchaKind.WORD),
         ("选 3 个符合右图的图片", CaptchaKind.NINE),
+        ("Select 3 images", CaptchaKind.NINE),
         ("请完成验证", CaptchaKind.UNKNOWN),
     ],
 )

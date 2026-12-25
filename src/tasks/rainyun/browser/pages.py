@@ -1,4 +1,4 @@
-﻿"""页面对象封装（参考 Rainyun-Qiandao browser/pages.py）"""
+"""页面对象封装（参考 Rainyun-Qiandao browser/pages.py）"""
 
 import logging
 import re
@@ -10,7 +10,11 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.wait import WebDriverWait
 
-from src.tasks.rainyun.browser.cap import cap_dialog_visible, handle_cap_if_present
+from src.tasks.rainyun.browser.cap import (
+    cap_dialog_visible,
+    handle_cap_if_present,
+    read_cap_failure,
+)
 from src.tasks.rainyun.browser.cookies import save_cookies
 from src.tasks.rainyun.browser.locators import (
     DAILY_CHECKIN_MODAL_CSS,
@@ -323,10 +327,12 @@ class RewardPage:
         self._choose_daily_checkin_reward()
         logger.info("用户 %s 处理 Cap 验证", user_label)
         if not handle_cap_if_present(self.ctx.driver, wait_seconds=15, solve_seconds=50):
-            raise Exception("每日签到 Cap 验证失败")
+            failure = read_cap_failure(self.ctx.driver)
+            raise Exception(failure or "每日签到 Cap 验证失败")
         done_text = self._wait_new_daily_checkin_done()
         if not done_text:
-            raise Exception("Cap 验证后未检测到签到完成状态")
+            failure = read_cap_failure(self.ctx.driver)
+            raise Exception(failure or "Cap 验证后未检测到签到完成状态")
         current_points, earned = self._log_points(start_points)
         logger.info("用户 %s 签到成功（检测到：%s）", user_label, done_text)
         return {"status": "signed", "current_points": current_points, "earned": earned}

@@ -69,7 +69,9 @@ ARG CHROMIUM_DEB_VERSION=154.0.8037.92-1~deb12u1
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libglib2.0-0 libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
     libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2 \
-    libpango-1.0-0 libcairo2 fonts-liberation libgl1 xvfb \
+    libpango-1.0-0 libcairo2 fonts-liberation fonts-wqy-zenhei locales libgl1 xvfb \
+    && sed -i 's/# zh_CN.UTF-8 UTF-8/zh_CN.UTF-8 UTF-8/' /etc/locale.gen \
+    && locale-gen zh_CN.UTF-8 \
     && if [ "${TARGETARCH:-amd64}" = "arm64" ]; then \
         apt-get install -y --no-install-recommends "chromium=${CHROMIUM_DEB_VERSION}" "chromium-driver=${CHROMIUM_DEB_VERSION}"; \
     fi \
@@ -92,7 +94,8 @@ COPY --from=full-dependencies /app/.venv /app/.venv
 COPY --from=model-assets /app/models /app/models
 RUN /app/.venv/bin/python -c "from pathlib import Path; from src.tasks.ikuuu_models import MODELS, verified_model; [verified_model(Path('/app/models/ikuuu'), name) for name in MODELS]"
 ENV CHROME_BIN=/usr/bin/chromium CHROMEDRIVER_PATH=/usr/bin/chromedriver \
-    WEBMONITER_IKUUU_MODEL_DIR=/app/models/ikuuu WEBMONITER_PREFLIGHT_BROWSER_SMOKE=1
+    WEBMONITER_IKUUU_MODEL_DIR=/app/models/ikuuu WEBMONITER_PREFLIGHT_BROWSER_SMOKE=1 \
+    LANG=zh_CN.UTF-8 LC_ALL=zh_CN.UTF-8 LANGUAGE=zh_CN:zh
 USER webmoniter
 
 # A build without --target continues to produce the slim image.

@@ -143,6 +143,46 @@ def test_panel_disappearing_is_not_proof_of_success(browser, monkeypatch):
         captcha.CaptchaSolver().solve_if_present(driver)
 
 
+def test_english_failure_message_is_detected(monkeypatch):
+    driver = Mock()
+    failure = Mock(text="Verification failed, please try again")
+    failure.is_displayed.return_value = True
+    driver.find_elements.return_value = [failure]
+    monkeypatch.setattr(captcha, "_verified", lambda d: False)
+    assert captcha._result(driver, captcha.Challenge("title", "image", "prompt", 3)) == "failed"
+
+
+def test_icon_click_challenge_is_not_solved_by_word_model(monkeypatch):
+    challenge = captcha.Challenge(
+        "Select in this order",
+        "https://static.geetest.com/captcha/icon/background.jpg",
+        (
+            "https://static.geetest.com/static_resources/icon/one.png",
+            "https://static.geetest.com/static_resources/icon/two.png",
+            "https://static.geetest.com/static_resources/icon/three.png",
+        ),
+        3,
+        captcha.CaptchaKind.WORD,
+    )
+    monkeypatch.setattr(captcha, "_image_bytes", lambda url: b"image")
+    with pytest.raises(recognition.RecognitionFailedError, match="图标"):
+        captcha._predict_challenge(challenge)
+
+
+def test_prompt_glyph_bounds_support_transparent_and_inverted_alpha():
+    from PIL import Image
+
+    transparent = Image.new("RGBA", (16, 12), (0, 0, 0, 0))
+    for x in range(3, 8):
+        transparent.putpixel((x, 4), (0, 0, 0, 255))
+    assert recognition._prompt_glyph_bounds(transparent) == (3, 4, 8, 5)
+
+    inverted = Image.new("RGBA", (16, 12), (0, 0, 0, 255))
+    for x in range(5, 9):
+        inverted.putpixel((x, 7), (0, 0, 0, 0))
+    assert recognition._prompt_glyph_bounds(inverted) == (5, 7, 9, 8)
+
+
 def test_failure_message_takes_priority_over_changing_selection_dom(monkeypatch):
     driver = Mock()
     failure = Mock(text="验证失败 请重新尝试")
