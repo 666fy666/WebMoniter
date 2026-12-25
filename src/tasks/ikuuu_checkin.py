@@ -33,7 +33,11 @@ from src.jobs.registry import register_task
 from src.jobs.task_outcome import TASK_FAILED, TASK_SUCCESS
 from src.push_channel.manager import UnifiedPushManager, build_push_manager
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours, parse_checkin_time
-from src.tasks.ikuuu_captcha import CaptchaSolver, IkuuuLoginRejectedError
+from src.tasks.ikuuu_captcha import (
+    CaptchaSolver,
+    IkuuuLoginRejectedError,
+    wait_for_geetest_overlay_gone,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -935,6 +939,33 @@ def _create_ikuuu_webdriver(webdriver, service_cls, options, chrome_bin: str | N
     raise _IkuuuBrowserUnavailableError("无法初始化 Chrome WebDriver")
 
 
+def _click_login_submit(driver, wait) -> None:
+    """验证通过后极验遮罩可能仍挡住登录按钮，先等待再点击。"""
+    from selenium.common.exceptions import ElementClickInterceptedException
+    from selenium.webdriver.common.by import By
+    from selenium.webdriver.support import expected_conditions
+
+    wait_for_geetest_overlay_gone(driver)
+    button = wait.until(
+        expected_conditions.element_to_be_clickable((By.CSS_SELECTOR, 'button[type="submit"]'))
+    )
+    driver.execute_script(
+        "arguments[0].scrollIntoView({block: 'center', inline: 'nearest'});", button
+    )
+    try:
+        button.click()
+        return
+    except ElementClickInterceptedException:
+        logger.debug("ikuuu签到：登录按钮被遮罩拦截，等待后重试")
+    time.sleep(0.4)
+    wait_for_geetest_overlay_gone(driver)
+    try:
+        button.click()
+    except ElementClickInterceptedException:
+        logger.debug("ikuuu签到：登录按钮仍被拦截，改用脚本点击")
+        driver.execute_script("arguments[0].click();", button)
+
+
 def _login_and_get_cookie_sync(cfg: CheckinConfig) -> str | None:
     """通过浏览器登录站点并获取 Cookie。"""
     logger.debug("ikuuu签到：使用账号 %s 登录", _mask_email(cfg.email))
@@ -1026,9 +1057,7 @@ def _login_and_get_cookie_sync(cfg: CheckinConfig) -> str | None:
             logger.debug("ikuuu签到：未发现验证按钮，继续提交登录")
 
         solver.solve_if_present(driver)
-        wait.until(
-            expected_conditions.element_to_be_clickable((By.CSS_SELECTOR, 'button[type="submit"]'))
-        ).click()
+        _click_login_submit(driver, wait)
         try:
             wait.until(lambda browser: _login_completed(browser, cfg, solver))
         except TimeoutException as exc:

@@ -18,7 +18,7 @@ def browser(monkeypatch):
     from selenium.webdriver.support import ui
 
     class Wait:
-        def __init__(self, driver, timeout):
+        def __init__(self, driver, timeout, ignored_exceptions=()):
             self.driver = driver
 
         def until(self, predicate):
@@ -52,6 +52,119 @@ def browser(monkeypatch):
     monkeypatch.setattr(captcha, "_image_bytes", lambda url: state.reads.append(url) or b"image")
     monkeypatch.setattr(recognition, "recognize_nine", Mock(return_value=[1, 3, 7]))
     return state, driver, items, refresh
+
+
+def test_success_waits_until_geetest_overlay_disappears(browser, monkeypatch):
+    from selenium.common.exceptions import TimeoutException
+    from selenium.webdriver.support import ui
+
+    class PollingWait:
+        def __init__(self, driver, timeout, ignored_exceptions=()):
+            self.driver = driver
+
+        def until(self, predicate):
+            for _ in range(4):
+                result = predicate(self.driver)
+                if result:
+                    return result
+            raise TimeoutException()
+
+    state, driver, _, _ = browser
+    monkeypatch.setattr(ui, "WebDriverWait", PollingWait)
+    overlay = Mock()
+    overlay.is_displayed.side_effect = [True, False]
+    driver.find_elements.side_effect = lambda by, css: (
+        [overlay] if "geetest_subitem" in css else []
+    )
+    monkeypatch.setattr(captcha, "_result", lambda *args: "success")
+    assert captcha.CaptchaSolver().solve_if_present(driver)
+    assert overlay.is_displayed.call_count == 2
+
+
+def test_refresh_transition_accepts_verified_without_next_snapshot(browser, monkeypatch):
+    state, driver, _, refresh = browser
+    state.challenge = captcha.Challenge(
+        "请在下图依次点击", "background-a", ("one", "two", "three"), 3, captcha.CaptchaKind.WORD
+    )
+
+    def finish_during_refresh():
+        state.challenge = None
+        state.verified = True
+
+    refresh.click.side_effect = finish_during_refresh
+    monkeypatch.setattr(
+        captcha,
+        "_predict_challenge",
+        Mock(side_effect=recognition.RecognitionFailedError("候选不足")),
+    )
+    assert captcha.CaptchaSolver().solve_if_present(driver)
+    refresh.click.assert_called_once()
+
+
+def test_changed_challenge_wait_retries_after_stale_dom(monkeypatch):
+    pytest.importorskip("selenium")
+    from selenium.common.exceptions import StaleElementReferenceException, TimeoutException
+    from selenium.webdriver.support import ui
+
+    class PollingWait:
+        def __init__(self, driver, timeout, ignored_exceptions=()):
+            self.driver = driver
+            self.ignored = ignored_exceptions
+
+        def until(self, predicate):
+            for _ in range(4):
+                try:
+                    result = predicate(self.driver)
+                except self.ignored:
+                    continue
+                if result:
+                    return result
+            raise TimeoutException()
+
+    monkeypatch.setattr(ui, "WebDriverWait", PollingWait)
+    first = captcha.Challenge("选 3 个符合右图的图片", "background-a", "prompt-a", 3)
+    second = captcha.Challenge("选 3 个符合右图的图片", "background-b", "prompt-b", 3)
+    state = SimpleNamespace(challenge=first, verified=False, stale=False, results=iter(["changed", "success"]))
+    refresh = Mock(tag_name="button")
+    refresh.is_displayed.return_value = True
+
+    def snapshot(_driver):
+        if state.stale:
+            state.stale = False
+            raise StaleElementReferenceException()
+        return state.challenge
+
+    def result(*_args):
+        outcome = next(state.results)
+        if outcome == "changed":
+            state.challenge = second
+            state.stale = True
+        else:
+            state.verified = True
+        return outcome
+
+    def change():
+        state.challenge = second
+
+    refresh.click.side_effect = change
+    driver = Mock()
+    driver.find_elements.side_effect = lambda by, css: [refresh] if css == ".geetest_refresh" else []
+    panel = Mock()
+    panel.find_elements.return_value = [Mock() for _ in range(9)]
+    monkeypatch.setattr(captcha, "_snapshot", snapshot)
+    monkeypatch.setattr(captcha, "_verified", lambda d: state.verified)
+    monkeypatch.setattr(captcha, "_is_loading", lambda d: False)
+    monkeypatch.setattr(captcha, "_panel", lambda d: panel)
+    monkeypatch.setattr(captcha, "_result", result)
+    monkeypatch.setattr(captcha, "_image_bytes", lambda url: b"image")
+    monkeypatch.setattr(recognition, "recognize_nine", Mock(return_value=[1, 3, 7]))
+    monkeypatch.setattr(captcha, "wait_for_geetest_overlay_gone", lambda *args, **kwargs: None)
+
+    solver = captcha.CaptchaSolver()
+    # 第一题判定 changed 后，等待期间先遇到 stale，再看到新题；随后识别成功。
+    assert solver.solve_if_present(driver)
+    assert state.challenge == second
+    assert solver.rounds == 2
 
 
 def test_nine_success_clicks_only_selected_tiles(browser, monkeypatch):

@@ -190,13 +190,56 @@ def _image_bytes(url: str) -> bytes:
         return bytes(content)
 
 
+_OVERLAY_CSS = (
+    ".geetest_box_wrap, .geetest_panel, .geetest_window, .geetest_subitem, .geetest_popup_box"
+)
+
+
 def _verified(driver) -> bool:
-    for element in driver.find_elements(
-        "css selector", ".geetest_success, .geetest_success_radar_tip, .geetest_success_radar"
-    ):
-        if element.is_displayed():
+    from selenium.common.exceptions import StaleElementReferenceException
+
+    try:
+        elements = driver.find_elements(
+            "css selector", ".geetest_success, .geetest_success_radar_tip, .geetest_success_radar"
+        )
+    except StaleElementReferenceException:
+        return False
+    for element in elements:
+        try:
+            if element.is_displayed():
+                return True
+        except StaleElementReferenceException:
+            continue
+    return False
+
+
+def geetest_overlay_visible(driver) -> bool:
+    from selenium.common.exceptions import StaleElementReferenceException
+
+    try:
+        elements = driver.find_elements("css selector", _OVERLAY_CSS)
+    except StaleElementReferenceException:
+        return True
+    for element in elements:
+        try:
+            if element.is_displayed():
+                return True
+        except StaleElementReferenceException:
             return True
     return False
+
+
+def wait_for_geetest_overlay_gone(driver, timeout: float = 5) -> None:
+    """验证通过后遮罩会短暂留在登录按钮上方，等它消失再提交。"""
+    from selenium.common.exceptions import StaleElementReferenceException, TimeoutException
+    from selenium.webdriver.support.ui import WebDriverWait
+
+    try:
+        WebDriverWait(
+            driver, timeout, ignored_exceptions=(StaleElementReferenceException,)
+        ).until(lambda d: not geetest_overlay_visible(d))
+    except TimeoutException:
+        return
 
 
 def _result(driver, previous: Challenge) -> str | bool:
@@ -273,12 +316,32 @@ class CaptchaSolver:
         self.rounds = 0
 
     def solve_if_present(self, driver, *, wait_for_challenge: bool = False) -> bool:
-        from selenium.common.exceptions import TimeoutException, WebDriverException
+        from selenium.common.exceptions import (
+            StaleElementReferenceException,
+            TimeoutException,
+            WebDriverException,
+        )
         from selenium.webdriver.support.ui import WebDriverWait
+
+        def wait_until(timeout, predicate):
+            return WebDriverWait(
+                driver, timeout, ignored_exceptions=(StaleElementReferenceException,)
+            ).until(predicate)
+
+        def next_challenge_ready(previous):
+            def ready(current_driver):
+                if _verified(current_driver):
+                    return True
+                if _is_loading(current_driver):
+                    return False
+                current = _snapshot(current_driver)
+                return current is not None and current != previous
+
+            return ready
 
         try:
             if wait_for_challenge:
-                WebDriverWait(driver, 10).until(lambda d: _verified(d) or _snapshot(d))
+                wait_until(10, lambda d: _verified(d) or _snapshot(d))
             while not _verified(driver):
                 challenge = _snapshot(driver)
                 if challenge is None:
@@ -315,12 +378,19 @@ class CaptchaSolver:
                     else:
                         try:
                             if challenge.kind == CaptchaKind.WORD:
-                                WebDriverWait(driver, 5).until(
-                                    lambda d: _snapshot(d) != challenge
-                                    or len(
-                                        _panel(d).find_elements("css selector", ".geetest_mark_no")
-                                    )
-                                    == challenge.count
+                                wait_until(
+                                    5,
+                                    lambda d: _verified(d)
+                                    or _snapshot(d) != challenge
+                                    or (
+                                        _panel(d) is not None
+                                        and len(
+                                            _panel(d).find_elements(
+                                                "css selector", ".geetest_mark_no"
+                                            )
+                                        )
+                                        == challenge.count
+                                    ),
                                 )
                             for button in driver.find_elements("css selector", ".geetest_submit"):
                                 if (
@@ -332,15 +402,14 @@ class CaptchaSolver:
                                     if _snapshot(driver) == challenge:
                                         button.click()
                                     break
-                            result = WebDriverWait(driver, 10).until(
-                                lambda d: _result(d, challenge)
-                            )
+                            result = wait_until(10, lambda d: _result(d, challenge))
                         except TimeoutException:
                             result = "timeout"
-                if result == "success":
+                if result == "success" or _verified(driver):
+                    wait_for_geetest_overlay_gone(driver)
                     return True
                 if result == "changed":
-                    WebDriverWait(driver, 10).until(lambda d: _verified(d) or _snapshot(d))
+                    wait_until(10, next_challenge_ready(challenge))
                     continue
                 if self.rounds >= MAX_CHALLENGE_ROUNDS:
                     raise IkuuuCaptchaUnavailableError(
@@ -349,9 +418,7 @@ class CaptchaSolver:
                 if selected is not None:
                     try:
                         # 极验可能在失败后自动换题，避免手动刷新与自动请求相互覆盖。
-                        WebDriverWait(driver, 2).until(
-                            lambda d: (current := _snapshot(d)) is not None and current != challenge
-                        )
+                        wait_until(2, next_challenge_ready(challenge))
                         continue
                     except TimeoutException:
                         pass
@@ -366,9 +433,8 @@ class CaptchaSolver:
                 if refresh is None:
                     raise IkuuuCaptchaUnavailableError("未确认验证码成功，且无法刷新挑战")
                 refresh.click()
-                WebDriverWait(driver, 10).until(
-                    lambda d: (current := _snapshot(d)) is not None and current != challenge
-                )
+                wait_until(10, next_challenge_ready(challenge))
+            wait_for_geetest_overlay_gone(driver)
             return True
         except IkuuuLoginRejectedError:
             raise

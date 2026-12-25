@@ -123,7 +123,7 @@ def test_browser_login_and_cleanup(monkeypatch, outcome):
     driver.find_elements.side_effect = find_elements
 
     class Wait:
-        def __init__(self, browser, timeout):
+        def __init__(self, browser, timeout, ignored_exceptions=()):
             self.browser = browser
 
         def until(self, predicate):
@@ -144,6 +144,42 @@ def test_browser_login_and_cleanup(monkeypatch, outcome):
             module._login_and_get_cookie_sync(config())
         driver.get_cookies.assert_not_called()
     driver.quit.assert_called_once()
+
+
+def test_login_submit_retries_when_geetest_overlay_intercepts(monkeypatch):
+    pytest.importorskip("selenium")
+    from selenium.common.exceptions import ElementClickInterceptedException
+
+    button = Mock()
+    button.click.side_effect = [ElementClickInterceptedException("overlay"), None]
+    driver = Mock()
+    driver.find_element.return_value = button
+    wait = Mock()
+    wait.until.return_value = button
+    monkeypatch.setattr(module, "wait_for_geetest_overlay_gone", lambda *args, **kwargs: None)
+    monkeypatch.setattr(module.time, "sleep", lambda _seconds: None)
+
+    module._click_login_submit(driver, wait)
+
+    assert button.click.call_count == 2
+    driver.execute_script.assert_called()
+
+
+def test_login_submit_falls_back_to_script_click(monkeypatch):
+    pytest.importorskip("selenium")
+    from selenium.common.exceptions import ElementClickInterceptedException
+
+    button = Mock()
+    button.click.side_effect = ElementClickInterceptedException("overlay")
+    driver = Mock()
+    wait = Mock()
+    wait.until.return_value = button
+    monkeypatch.setattr(module, "wait_for_geetest_overlay_gone", lambda *args, **kwargs: None)
+    monkeypatch.setattr(module.time, "sleep", lambda _seconds: None)
+
+    module._click_login_submit(driver, wait)
+
+    assert driver.execute_script.call_args_list[-1].args[1] is button
 
 
 def test_visible_second_factor_stops_login():
