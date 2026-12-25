@@ -1533,7 +1533,7 @@ wheels = [
 
 [[package]]
 name = "web-monitor"
-version = "2.4.9"
+version = "2.5.3"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
