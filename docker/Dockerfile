@@ -65,7 +65,6 @@ USER webmoniter
 FROM runtime AS browser-runtime
 ARG TARGETARCH
 ARG CHROME_VERSION=150.0.7871.100
-ARG CHROMIUM_DEB_VERSION=154.0.8037.92-1~deb12u1
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libglib2.0-0 libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
     libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2 \
@@ -73,7 +72,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && sed -i 's/# zh_CN.UTF-8 UTF-8/zh_CN.UTF-8 UTF-8/' /etc/locale.gen \
     && locale-gen zh_CN.UTF-8 \
     && if [ "${TARGETARCH:-amd64}" = "arm64" ]; then \
-        apt-get install -y --no-install-recommends "chromium=${CHROMIUM_DEB_VERSION}" "chromium-driver=${CHROMIUM_DEB_VERSION}"; \
+        apt-get install -y --no-install-recommends chromium chromium-driver; \
     fi \
     && rm -rf /var/lib/apt/lists/*
 # Download/extract in a builder so archives and tooling never enter the runtime layers.
