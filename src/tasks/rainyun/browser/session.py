@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -27,6 +28,41 @@ logger = logging.getLogger(__name__)
 
 class RainyunBrowserUnavailableError(RuntimeError):
     """浏览器环境缺失，重试无法自动恢复。"""
+
+
+_XVFB_PROCESS: subprocess.Popen | None = None
+
+
+def ensure_virtual_display() -> None:
+    """Cap 验证需要有界面浏览器；无 DISPLAY 时尝试启动 Xvfb。"""
+    global _XVFB_PROCESS
+    if os.name == "nt" or os.environ.get("DISPLAY"):
+        return
+    xvfb = shutil.which("Xvfb")
+    if not xvfb:
+        raise RainyunBrowserUnavailableError(
+            "雨云签到需要有界面浏览器完成 Cap 验证，请安装 Xvfb 或设置 DISPLAY"
+        )
+    display = os.environ.get("WEBMONITER_XVFB_DISPLAY", ":99")
+    if _XVFB_PROCESS is None or _XVFB_PROCESS.poll() is not None:
+        _XVFB_PROCESS = subprocess.Popen(
+            [xvfb, display, "-screen", "0", "1280x900x24", "-nolisten", "tcp"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        time_limit = 20
+        for _ in range(time_limit):
+            if _XVFB_PROCESS.poll() is not None:
+                raise RainyunBrowserUnavailableError("Xvfb 启动失败，无法为雨云签到提供虚拟显示")
+            socket_path = f"/tmp/.X11-unix/X{display.lstrip(':')}"
+            if os.path.exists(socket_path):
+                break
+            time.sleep(0.1)
+        else:
+            if _XVFB_PROCESS.poll() is not None:
+                raise RainyunBrowserUnavailableError("Xvfb 启动失败，无法为雨云签到提供虚拟显示")
+    os.environ["DISPLAY"] = display
+    logger.info("已为雨云签到启用虚拟显示 DISPLAY=%s", display)
 
 
 @dataclass
@@ -219,8 +255,9 @@ class BrowserSession:
         self.temp_dir: str = ""
 
     def start(self) -> tuple[WebDriver, WebDriverWait, str]:
+        if self.linux:
+            ensure_virtual_display()
         driver = self._init_selenium()
-        self._apply_stealth(driver)
         wait = WebDriverWait(driver, self.config.timeout)
         temp_dir = tempfile.mkdtemp(prefix="rainyun-")
         self.driver = driver
@@ -238,11 +275,13 @@ class BrowserSession:
     def _init_selenium(self) -> WebDriver:
         ops = Options()
         ops.add_argument("--no-sandbox")
+        ops.add_argument("--disable-blink-features=AutomationControlled")
+        ops.add_argument("--window-size=1280,900")
+        ops.add_experimental_option("excludeSwitches", ["enable-automation"])
+        ops.add_experimental_option("useAutomationExtension", False)
         if self.debug:
             ops.add_experimental_option("detach", True)
         if self.linux:
-            ops.add_argument("--headless")
-            ops.add_argument("--disable-gpu")
             ops.add_argument("--disable-dev-shm-usage")
         if self.config.chrome_low_memory:
             ops.add_argument("--disable-extensions")
@@ -320,21 +359,3 @@ class BrowserSession:
             except WebDriverException as e:
                 raise RainyunBrowserUnavailableError(f"Chrome WebDriver 初始化失败: {e}") from e
         raise RuntimeError("无法初始化 Chrome WebDriver")
-
-    def _apply_stealth(self, driver: WebDriver) -> None:
-        stealth_paths = [
-            "stealth.min.js",
-            Path(__file__).resolve().parents[3] / "webUI" / "static" / "stealth.min.js",
-            Path(__file__).resolve().parents[1] / "stealth.min.js",
-            "tasks/rainyun/stealth.min.js",
-        ]
-        for p in stealth_paths:
-            if os.path.exists(p):
-                try:
-                    with open(p, encoding="utf-8") as f:
-                        js = f.read()
-                    driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {"source": js})
-                    logger.debug("已应用 stealth.min.js")
-                except Exception as e:
-                    logger.warning("应用 stealth.min.js 失败: %s", e)
-                return

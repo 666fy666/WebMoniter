@@ -53,16 +53,19 @@ _IKUUU_USER_AGENT = (
 )
 _IKUUU_MAX_RETRIES = 5
 _IKUUU_RETRY_DELAY_SECONDS = 2
-_IKUUU_PRIMARY_DOMAIN = "ikuuu.win"
+_IKUUU_PRIMARY_DOMAIN = "ikuuu.top"
 _IKUUU_DOMAIN_CACHE_FILE = DATA_DIR / "ikuuu_domain_cache.json"
 _IKUUU_DOMAIN_CACHE_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
 
-# 当前登录页白名单里出现的实际域名；非白名单域名会被前端跳转到 ikuuu.win。
+# 当前公告页列出的登录域名优先；其余为历史上出现过的站点，探测时仍会校验登录表单。
 _IKUUU_LOGIN_PAGE_DOMAINS = (
+    "ikuuu.top",
+    "ikuuu.pw",
+    "ikuuu.org",
+    "ikuuu.ch",
     "ikuuu.win",
     "ikuuu.co",
     "ikuuu.ltd",
-    "ikuuu.org",
     "ikuuu.live",
     "ikuuu.one",
     "ikuuu.dev",
@@ -72,11 +75,8 @@ _IKUUU_LOGIN_PAGE_DOMAINS = (
     "ikuuu.boo",
     "ikuuu.fyi",
     "ikuuu.me",
-    "ikuuu.pw",
-    "ikuuu.top",
     "ikuuu.de",
     "ikuuu.nl",
-    "ikuuu.ch",
 )
 _IKUUU_LEGACY_DOMAINS = (
     "ikuuu.pro",
@@ -85,12 +85,13 @@ _IKUUU_LEGACY_DOMAINS = (
 )
 _IKUUU_RECENT_DOMAINS = tuple(dict.fromkeys((*_IKUUU_LOGIN_PAGE_DOMAINS, *_IKUUU_LEGACY_DOMAINS)))
 _IKUUU_FAST_FALLBACK_DOMAINS = (
+    "ikuuu.pw",
+    "ikuuu.org",
+    "ikuuu.ch",
     "ikuuu.eu",
     "ikuuu.de",
     "ikuuu.fyi",
     "ikuuu.nl",
-    "ikuuu.org",
-    "ikuuu.pw",
 )
 
 # ikuuu 历史使用过的 TLD，按首字母分组
@@ -331,19 +332,19 @@ async def _probe_domain(session: aiohttp.ClientSession, domain: str) -> _DomainP
                 return None
 
             has_login_form = any(
-                ('id="email"' in body or 'name="email"' in body or "email" in body)
-                and ('id="password"' in body or 'name="password"' in body or "password" in body)
+                ('id="email"' in body or 'name="email"' in body)
+                and ('id="password"' in body or 'name="password"' in body)
                 for body in bodies
             )
-            is_domain_notice = any("ikuuuvpn" in body and "2019-2026" in body for body in bodies)
+            is_domain_notice = any(
+                ("最新域名" in body or "ikuuuvpn" in body) and "2019-2026" in body
+                for body in bodies
+            )
 
-            if has_login_form:
+            if has_login_form and not is_domain_notice:
                 return _DomainProbeResult(domain, 100, elapsed_ms, "login-form")
 
-            if final_domain == domain and not is_domain_notice and resp.status in {200, 301, 302}:
-                return _DomainProbeResult(domain, 60, elapsed_ms, f"http-{resp.status}")
-
-            if final_domain and final_domain != domain:
+            if final_domain and final_domain != domain and not is_domain_notice:
                 return _DomainProbeResult(final_domain, 55, elapsed_ms, f"redirect:{domain}")
 
     except Exception as exc:  # noqa: BLE001
@@ -678,9 +679,29 @@ def _authenticated_user_page(driver, cfg: CheckinConfig) -> bool:
     )
 
 
+def _visible_login_challenge(driver) -> str | None:
+    """识别登录后的二次验证阶段；这些步骤需要人工完成，无法用邮箱密码自动继续。"""
+    checks = (
+        ("#2fa-form", "账号开启了二步验证，当前无法自动完成登录"),
+        ("#email-verification-form", "登录需要邮箱验证码，当前无法自动完成登录"),
+        (".reverse-email-verify-form", "登录需要向站点发送验证邮件，当前无法自动完成登录"),
+    )
+    for selector, message in checks:
+        for element in driver.find_elements("css selector", selector):
+            try:
+                if element.is_displayed():
+                    return message
+            except Exception:
+                continue
+    return None
+
+
 def _login_completed(driver, cfg: CheckinConfig, solver: CaptchaSolver) -> bool:
     if _authenticated_user_page(driver, cfg):
         return True
+    extra_challenge = _visible_login_challenge(driver)
+    if extra_challenge:
+        raise IkuuuLoginRejectedError(extra_challenge)
     for element in driver.find_elements(
         "css selector", ".swal2-html-container, .swal-text, .alert-danger, .invalid-feedback"
     ):
@@ -1096,6 +1117,21 @@ async def _login_and_get_cookie(session: aiohttp.ClientSession, cfg: CheckinConf
     return None
 
 
+def _interpret_checkin_payload(data: dict[str, Any]) -> tuple[bool, str]:
+    """解析 /user/checkin JSON。成功一般为 ret=1；已签到常见于 ret=0 且文案包含已签到。"""
+    msg = str(data.get("msg") or "未知结果")
+    ret = data.get("ret")
+    already_checked = any(marker in msg for marker in ("已经签到", "已签到", "明日再来"))
+    success_markers = ("签到成功", "获得了", "获得")
+    if already_checked:
+        return True, msg
+    if ret in {1, "1"}:
+        return True, msg
+    if ret in {0, "0"} and any(marker in msg for marker in success_markers):
+        return True, msg
+    return False, msg
+
+
 async def _checkin(
     session: aiohttp.ClientSession, cfg: CheckinConfig, cookie: str
 ) -> tuple[bool, str]:
@@ -1107,23 +1143,28 @@ async def _checkin(
             cfg.checkin_url.rsplit("/checkin", 1)[0] if "/checkin" in cfg.checkin_url else ""
         ),
         "Cookie": cookie,
+        "X-Requested-With": "XMLHttpRequest",
+        "Accept": "application/json, text/javascript, */*; q=0.01",
     }
 
     try:
-        async with session.post(cfg.checkin_url, headers=headers) as resp:
+        async with session.post(cfg.checkin_url, headers=headers, allow_redirects=False) as resp:
+            location = str(resp.headers.get("Location") or "")
+            if resp.status in {301, 302, 303, 307, 308} or "/auth/login" in location:
+                logger.error("ikuuu签到：签到接口跳转到登录页，Cookie 可能已失效")
+                return False, "签到失败：登录状态无效，请重新登录"
             try:
                 data: dict[str, Any] = await resp.json(content_type=None)
             except Exception as exc:  # noqa: BLE001
                 logger.error("ikuuu签到：解析签到响应失败：%s", exc, exc_info=True)
                 return False, "解析签到响应失败"
 
-        msg = str(data.get("msg") or "未知结果")
-        if data.get("ret") == 1:
-            logger.info("ikuuu签到：✅ 签到成功：%s", msg)
-            return True, msg
-
-        if "已经签到" in msg or "已签到" in msg:
-            logger.info("ikuuu签到：ℹ️ 今日已签到：%s", msg)
+        ok, msg = _interpret_checkin_payload(data)
+        if ok:
+            if any(marker in msg for marker in ("已经签到", "已签到", "明日再来")):
+                logger.info("ikuuu签到：ℹ️ 今日已签到：%s", msg)
+            else:
+                logger.info("ikuuu签到：✅ 签到成功：%s", msg)
             return True, msg
 
         logger.error("ikuuu签到：❌ 签到失败：%s", msg)

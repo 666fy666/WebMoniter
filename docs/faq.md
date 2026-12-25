@@ -92,7 +92,7 @@
 ---
 
 ??? question "Docker 部署下雨云签到如何启用？"
-    根目录 `compose.yaml` 和 `bash install.sh docker` 已默认使用 **full 镜像**，在配置页填写雨云账号并启用即可。若曾切换到 `latest` 精简版，它不包含 Chromium 与浏览器/OCR 依赖；请将根目录 `.env` 的 `WEBMONITER_IMAGE` 改为 `fengyu666/webmoniter:full`，再执行 `docker compose up -d --pull always --wait --wait-timeout 180`。微博 Cookie 刷新、iKuuu 等浏览器任务同样使用 full。完整镜像默认提供 `/usr/bin/chromium` 与 `/usr/bin/chromedriver`；自定义路径可用 `CHROME_BIN`、`CHROMEDRIVER_PATH`，雨云也可使用其配置字段。
+    根目录 `compose.yaml` 和 `bash install.sh docker` 已默认使用 **full 镜像**，在配置页填写雨云账号并启用即可。若曾切换到 `latest` 精简版，它不包含 Chromium 与浏览器/OCR 依赖；请将根目录 `.env` 的 `WEBMONITER_IMAGE` 改为 `fengyu666/webmoniter:full`，再执行 `docker compose up -d --pull always --wait --wait-timeout 180`。微博 Cookie 刷新、iKuuu 等浏览器任务同样使用 full。完整镜像默认提供 `/usr/bin/chromium`、`/usr/bin/chromedriver` 与 Xvfb；雨云 Cap 验证需要有界面浏览器。自定义路径可用 `CHROME_BIN`、`CHROMEDRIVER_PATH`，雨云也可使用其配置字段。
 
 ---
 

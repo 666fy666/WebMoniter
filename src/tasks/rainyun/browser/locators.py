@@ -1,4 +1,4 @@
-"""页面定位符（参考 Rainyun-Qiandao）"""
+"""页面定位符（参考 Rainyun-Qiandao，并兼容 2026-12 积分任务改版）"""
 
 from selenium.webdriver.common.by import By
 
@@ -13,3 +13,8 @@ XPATH_CONFIG = {
     "CAPTCHA_OP": (By.ID, "tcOperation"),
     "CAPTCHA_IMG_INSTRUCTION": (By.XPATH, "//div[@id='instruction']//img"),
 }
+
+DAILY_CHECKIN_TASK_CSS = "button.daily-check-in-task"
+DAILY_CHECKIN_REWARD_CSS = "button.daily-check-in__reward"
+DAILY_CHECKIN_STATUS_CSS = ".daily-check-in__status"
+DAILY_CHECKIN_MODAL_CSS = ".daily-check-in-modal, .daily-check-in"

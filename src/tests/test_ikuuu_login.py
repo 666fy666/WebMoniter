@@ -16,7 +16,7 @@ from src.tasks.ikuuu_captcha import (
 
 
 def config():
-    return module.CheckinConfig(True, "ikuuu.win", "test@example.com", "test-only", "08:00", [], [])
+    return module.CheckinConfig(True, "ikuuu.top", "test@example.com", "test-only", "08:00", [], [])
 
 
 @pytest.mark.parametrize(
@@ -48,10 +48,10 @@ def test_hidden_challenge_does_not_block_login():
 @pytest.mark.parametrize(
     ("url", "logout", "authenticated"),
     [
-        ("https://ikuuu.win/auth/login", True, False),
-        ("https://ikuuu.win/user", False, False),
+        ("https://ikuuu.top/auth/login", True, False),
+        ("https://ikuuu.top/user", False, False),
         ("https://evil.test/user", True, False),
-        ("https://ikuuu.win/user", True, True),
+        ("https://ikuuu.top/user", True, True),
     ],
 )
 def test_authenticated_page_requires_origin_path_and_logout(url, logout, authenticated):
@@ -100,11 +100,11 @@ def test_browser_login_and_cleanup(monkeypatch, outcome):
 
         def click(self):
             if outcome == "success":
-                driver.current_url = "https://ikuuu.win/user"
+                driver.current_url = "https://ikuuu.top/user"
 
     element = Element()
     driver = Mock()
-    driver.current_url = "https://ikuuu.win/auth/login"
+    driver.current_url = "https://ikuuu.top/auth/login"
     driver.find_element.return_value = element
     driver.get_cookies.return_value = [{"name": "session", "value": "test-only"}]
 
@@ -141,3 +141,70 @@ def test_browser_login_and_cleanup(monkeypatch, outcome):
             module._login_and_get_cookie_sync(config())
         driver.get_cookies.assert_not_called()
     driver.quit.assert_called_once()
+
+
+def test_visible_second_factor_stops_login():
+    driver = SimpleNamespace(
+        find_elements=lambda by, selector: (
+            [SimpleNamespace(is_displayed=lambda: True)] if selector == "#2fa-form" else []
+        )
+    )
+    assert "二步验证" in (module._visible_login_challenge(driver) or "")
+
+
+@pytest.mark.parametrize(
+    ("payload", "ok", "snippet"),
+    [
+        ({"ret": 1, "msg": "获得了 128 MB 流量"}, True, "获得了"),
+        ({"ret": 0, "msg": "您今天已经签到过了"}, True, "已经签到"),
+        ({"ret": "1", "msg": "签到成功"}, True, "签到成功"),
+        ({"ret": 0, "msg": "签到失败"}, False, "签到失败"),
+    ],
+)
+def test_interpret_checkin_payload(payload, ok, snippet):
+    result_ok, msg = module._interpret_checkin_payload(payload)
+    assert result_ok is ok
+    assert snippet in msg
+
+
+class _CheckinResponse:
+    def __init__(self, *, status=200, payload=None, location=""):
+        self.status = status
+        self._payload = payload or {}
+        self.headers = {"Location": location} if location else {}
+
+    async def json(self, content_type=None):
+        return self._payload
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
+class _CheckinSession:
+    def __init__(self, response: _CheckinResponse):
+        self.response = response
+        self.kwargs = None
+
+    def post(self, url, **kwargs):
+        self.kwargs = kwargs
+        return self.response
+
+
+@pytest.mark.asyncio
+async def test_checkin_treats_login_redirect_as_auth_failure():
+    session = _CheckinSession(_CheckinResponse(status=302, location="/auth/login"))
+    ok, msg = await module._checkin(session, config(), "session=test-only")
+    assert ok is False
+    assert "登录状态无效" in msg
+    assert session.kwargs["allow_redirects"] is False
+
+
+@pytest.mark.asyncio
+async def test_checkin_accepts_success_json():
+    session = _CheckinSession(_CheckinResponse(payload={"ret": 1, "msg": "获得了 64 MB 流量"}))
+    ok, msg = await module._checkin(session, config(), "session=test-only")
+    assert ok is True
+    assert "获得了" in msg
