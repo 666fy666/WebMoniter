@@ -8,6 +8,7 @@ import pytest
 from src.tasks import ikuuu_checkin as module
 from src.tasks.ikuuu_captcha import (
     CaptchaKind,
+    IkuuuCaptchaResetError,
     IkuuuCaptchaUnavailableError,
     IkuuuLoginRejectedError,
     classify_prompt,
@@ -78,6 +79,86 @@ async def test_captcha_failure_does_not_rediscover_domain_or_retry(monkeypatch):
         await module._login_and_get_cookie(None, config())
     login.assert_called_once()
     discover.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_captcha_reset_retries_login_instead_of_aborting(monkeypatch):
+    from src.core import browser_process
+
+    login = AsyncMock(
+        side_effect=[
+            browser_process.BrowserProcessError("IkuuuCaptchaResetError"),
+            "session=test-only",
+        ]
+    )
+    discover = AsyncMock(return_value="ikuuu.top")
+    monkeypatch.setattr(browser_process, "run_browser", login)
+    monkeypatch.setattr(module, "_extract_ikuuu_domain_with_retry", discover)
+    monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
+    assert await module._login_and_get_cookie(None, config()) == "session=test-only"
+    assert login.await_count == 2
+
+
+def test_login_reloads_page_after_icon_challenge_reset(monkeypatch):
+    pytest.importorskip("selenium")
+    from selenium.common.exceptions import TimeoutException
+    from selenium.webdriver.support import ui
+
+    class Element:
+        text = ""
+
+        def is_displayed(self):
+            return True
+
+        def is_enabled(self):
+            return True
+
+        def clear(self):
+            pass
+
+        def send_keys(self, value):
+            pass
+
+        def click(self):
+            driver.current_url = "https://ikuuu.top/user"
+
+    element = Element()
+    driver = Mock()
+    driver.current_url = "https://ikuuu.top/auth/login"
+    driver.find_element.return_value = element
+    driver.find_elements.return_value = []
+    driver.get_cookies.return_value = [{"name": "session", "value": "test-only"}]
+    attempts = {"count": 0}
+
+    class Solver:
+        def solve_if_present(self, browser, wait_for_challenge=False):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise IkuuuCaptchaResetError("icon")
+            return True
+
+    class Wait:
+        def __init__(self, browser, timeout, ignored_exceptions=()):
+            self.browser = browser
+
+        def until(self, predicate):
+            result = predicate(self.browser)
+            if not result:
+                raise TimeoutException()
+            return result
+
+    monkeypatch.setattr(ui, "WebDriverWait", Wait)
+    monkeypatch.setattr(module, "_default_chrome_binary", lambda: "/test/chrome")
+    monkeypatch.setattr(module, "_create_ikuuu_webdriver", lambda *args: driver)
+    monkeypatch.setattr(module, "CaptchaSolver", Solver)
+    monkeypatch.setattr(module, "_verified", lambda d: False)
+    monkeypatch.setattr(module, "_click_login_submit", lambda *args, **kwargs: None)
+    monkeypatch.setattr(module, "_login_completed", lambda *args, **kwargs: True)
+
+    assert module._login_and_get_cookie_sync(config()) == "session=test-only"
+    assert attempts["count"] >= 2
+    assert driver.get.call_count >= 2
+    driver.quit.assert_called_once()
 
 
 @pytest.mark.parametrize("outcome", ["success", "anonymous", "captcha", "bad_password"])

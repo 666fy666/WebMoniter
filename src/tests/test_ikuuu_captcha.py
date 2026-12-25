@@ -28,6 +28,7 @@ def browser(monkeypatch):
             return result
 
     monkeypatch.setattr(ui, "WebDriverWait", Wait)
+    monkeypatch.setattr(captcha, "_pause_before_refresh", lambda: None)
     challenge = captcha.Challenge("选 3 个符合右图的图片", "background-a", "prompt-a", 3)
     state = SimpleNamespace(challenge=challenge, verified=False, reads=[])
     items = [Mock() for _ in range(9)]
@@ -111,9 +112,16 @@ def test_icon_refresh_accepts_div_and_falls_back_to_script_click(browser, monkey
     )
 
     def change(_element=None):
-        old = state.challenge
         state.challenge = captcha.Challenge(
-            old.title, old.background + "x", old.prompt, old.count, old.kind
+            "请在下图依次点击",
+            "https://static.geetest.com/captcha/word/background-b.jpg",
+            (
+                "https://static.geetest.com/word/one.png",
+                "https://static.geetest.com/word/two.png",
+                "https://static.geetest.com/word/three.png",
+            ),
+            3,
+            captcha.CaptchaKind.WORD,
         )
 
     refresh.click.side_effect = WebDriverException("not clickable")
@@ -135,6 +143,175 @@ def test_icon_refresh_accepts_div_and_falls_back_to_script_click(browser, monkey
     assert solver.solve_if_present(driver)
     assert solver.rounds == 2
     driver.execute_script.assert_called()
+
+
+def _icon_challenge(background="https://static.geetest.com/captcha/icon/background-a.jpg"):
+    return captcha.Challenge(
+        "请在下图依次点击",
+        background,
+        (
+            "https://static.geetest.com/icon/one.png",
+            "https://static.geetest.com/icon/two.png",
+            "https://static.geetest.com/icon/three.png",
+        ),
+        3,
+        captcha.CaptchaKind.WORD,
+    )
+
+
+def test_refresh_waits_until_freeze_wait_clears(browser, monkeypatch):
+    from selenium.common.exceptions import TimeoutException
+    from selenium.webdriver.support import ui
+
+    class PollingWait:
+        def __init__(self, driver, timeout, ignored_exceptions=()):
+            self.driver = driver
+
+        def until(self, predicate):
+            for index in range(6):
+                if index == 2:
+                    frozen["on"] = False
+                result = predicate(self.driver)
+                if result:
+                    return result
+            raise TimeoutException()
+
+    state, driver, _, refresh = browser
+    state.challenge = _icon_challenge()
+    frozen = {"on": True}
+    freeze = Mock()
+    freeze.is_displayed.side_effect = lambda: frozen["on"]
+    clicked_while_frozen = []
+
+    def find_elements(by, css):
+        if "geetest_freeze_wait" in css:
+            return [freeze]
+        if css == ".geetest_refresh":
+            return [refresh]
+        return []
+
+    def change():
+        clicked_while_frozen.append(frozen["on"])
+        state.challenge = captcha.Challenge(
+            "请在下图依次点击",
+            "https://static.geetest.com/captcha/word/background-b.jpg",
+            (
+                "https://static.geetest.com/word/one.png",
+                "https://static.geetest.com/word/two.png",
+                "https://static.geetest.com/word/three.png",
+            ),
+            3,
+            captcha.CaptchaKind.WORD,
+        )
+
+    driver.find_elements.side_effect = find_elements
+    refresh.click.side_effect = change
+    monkeypatch.setattr(ui, "WebDriverWait", PollingWait)
+    monkeypatch.setattr(
+        captcha,
+        "_predict_challenge",
+        Mock(
+            side_effect=[
+                recognition.RecognitionFailedError("图标"),
+                [(0.2, 0.3), (0.5, 0.6), (0.8, 0.4)],
+            ]
+        ),
+    )
+    monkeypatch.setattr(captcha, "_click_choice", Mock())
+    monkeypatch.setattr(
+        captcha,
+        "_panel",
+        lambda d: SimpleNamespace(find_elements=lambda *args: [object()] * 3),
+    )
+    monkeypatch.setattr(captcha, "_result", lambda *args: "success")
+    monkeypatch.setattr(captcha, "wait_for_geetest_overlay_gone", lambda *args, **kwargs: None)
+    pauses = []
+    monkeypatch.setattr(captcha, "_pause_before_refresh", lambda: pauses.append(frozen["on"]))
+
+    assert captcha.CaptchaSolver().solve_if_present(driver)
+    assert clicked_while_frozen == [False]
+    assert pauses == [False]
+
+
+def test_refresh_without_challenge_change_reopens_geetest(browser, monkeypatch):
+    state, driver, _, refresh = browser
+    state.challenge = _icon_challenge()
+    refresh.click.side_effect = lambda: None
+    close = Mock()
+    close.is_displayed.return_value = True
+    verify = Mock()
+    verify.is_displayed.return_value = True
+
+    def find_elements(by, css):
+        if css == ".geetest_refresh":
+            return [refresh]
+        if css == ".geetest_close":
+            return [close]
+        if "geetest_btn_click" in css or css == ".geetest_holder":
+            return [verify]
+        return []
+
+    def reopen():
+        state.challenge = captcha.Challenge("选 3 个符合右图的图片", "background-b", "prompt-b", 3)
+
+    driver.find_elements.side_effect = find_elements
+    verify.click.side_effect = reopen
+    monkeypatch.setattr(
+        captcha,
+        "_predict_challenge",
+        Mock(side_effect=[recognition.RecognitionFailedError("图标"), [1, 3, 7]]),
+    )
+    monkeypatch.setattr(captcha, "_result", lambda *args: "success")
+    monkeypatch.setattr(captcha, "wait_for_geetest_overlay_gone", lambda *args, **kwargs: None)
+
+    solver = captcha.CaptchaSolver()
+    assert solver.solve_if_present(driver)
+    refresh.click.assert_called_once()
+    close.click.assert_called_once()
+    verify.click.assert_called_once()
+    assert solver.rounds == 2
+
+
+def test_icon_refresh_that_stays_icon_reopens_geetest(browser, monkeypatch):
+    state, driver, _, refresh = browser
+    state.challenge = _icon_challenge()
+
+    def change():
+        state.challenge = _icon_challenge(
+            "https://static.geetest.com/captcha/icon/background-b.jpg"
+        )
+
+    refresh.click.side_effect = change
+    close = Mock()
+    close.is_displayed.return_value = True
+    verify = Mock()
+    verify.is_displayed.return_value = True
+
+    def find_elements(by, css):
+        if css == ".geetest_refresh":
+            return [refresh]
+        if css == ".geetest_close":
+            return [close]
+        if "geetest_btn_click" in css or css == ".geetest_holder":
+            return [verify]
+        return []
+
+    def reopen():
+        state.challenge = captcha.Challenge("选 3 个符合右图的图片", "background-c", "prompt-c", 3)
+
+    driver.find_elements.side_effect = find_elements
+    verify.click.side_effect = reopen
+    monkeypatch.setattr(
+        captcha,
+        "_predict_challenge",
+        Mock(side_effect=[recognition.RecognitionFailedError("图标"), [1, 3, 7]]),
+    )
+    monkeypatch.setattr(captcha, "_result", lambda *args: "success")
+    monkeypatch.setattr(captcha, "wait_for_geetest_overlay_gone", lambda *args, **kwargs: None)
+
+    assert captcha.CaptchaSolver().solve_if_present(driver)
+    close.click.assert_called_once()
+    verify.click.assert_called_once()
 
 
 def test_success_waits_until_geetest_overlay_disappears(browser, monkeypatch):
@@ -237,6 +414,7 @@ def test_changed_challenge_wait_retries_after_stale_dom(monkeypatch):
     monkeypatch.setattr(captcha, "_snapshot", snapshot)
     monkeypatch.setattr(captcha, "_verified", lambda d: state.verified)
     monkeypatch.setattr(captcha, "_is_loading", lambda d: False)
+    monkeypatch.setattr(captcha, "_pause_before_refresh", lambda: None)
     monkeypatch.setattr(captcha, "_panel", lambda d: panel)
     monkeypatch.setattr(captcha, "_result", result)
     monkeypatch.setattr(captcha, "_image_bytes", lambda url: b"image")
@@ -335,7 +513,7 @@ def test_panel_disappearing_is_not_proof_of_success(browser, monkeypatch):
     items[7].click.side_effect = lambda: setattr(state, "challenge", None)
     monkeypatch.setattr(captcha, "_result", lambda *args: False)
     driver.find_elements.side_effect = lambda *args: []
-    with pytest.raises(captcha.IkuuuCaptchaUnavailableError, match="未确认验证码成功"):
+    with pytest.raises(captcha.IkuuuCaptchaResetError, match="无法刷新挑战"):
         captcha.CaptchaSolver().solve_if_present(driver)
 
 

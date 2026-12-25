@@ -1,7 +1,9 @@
 """iKuuu 极验挑战处理；每次登录共用五轮上限，不保存截图。"""
 
 import math
+import random
 import re
+import time
 from dataclasses import dataclass
 from enum import Enum
 from urllib.parse import urlsplit
@@ -21,6 +23,10 @@ class IkuuuLoginRejectedError(RuntimeError):
 
 class IkuuuCaptchaUnavailableError(IkuuuLoginRejectedError):
     """验证码不支持、模型缺失或挑战耗尽，停止自动登录。"""
+
+
+class IkuuuCaptchaResetError(RuntimeError):
+    """图标题刷新无效，需要关闭弹层或重载登录页后重新获取挑战。"""
 
 
 def classify_prompt(text: str) -> CaptchaKind:
@@ -290,6 +296,95 @@ def _click_refresh(driver, refresh) -> None:
         driver.execute_script("arguments[0].click();", refresh)
 
 
+def _click_element(driver, element) -> None:
+    from selenium.common.exceptions import WebDriverException
+
+    try:
+        element.click()
+    except WebDriverException:
+        driver.execute_script("arguments[0].click();", element)
+
+
+def _first_displayed(driver, css: str):
+    from selenium.common.exceptions import StaleElementReferenceException
+
+    try:
+        elements = driver.find_elements("css selector", css)
+    except StaleElementReferenceException:
+        return None
+    for element in elements:
+        try:
+            if element.is_displayed():
+                return element
+        except StaleElementReferenceException:
+            continue
+    return None
+
+
+def _freeze_wait_active(driver) -> bool:
+    return _first_displayed(driver, ".geetest_freeze_wait") is not None
+
+
+def _pause_before_refresh() -> None:
+    time.sleep(random.uniform(0.8, 1.2))
+
+
+def _wait_for_refresh_ready(driver, timeout: float = 4) -> None:
+    """刷新过快或仍在加载时，极验会进入 geetest_freeze_wait 并忽略点击。"""
+    from selenium.common.exceptions import StaleElementReferenceException, TimeoutException
+    from selenium.webdriver.support.ui import WebDriverWait
+
+    if _freeze_wait_active(driver) or _is_loading(driver):
+        try:
+            WebDriverWait(
+                driver, timeout, ignored_exceptions=(StaleElementReferenceException,)
+            ).until(lambda d: not _freeze_wait_active(d) and not _is_loading(d))
+        except TimeoutException:
+            pass
+    _pause_before_refresh()
+
+
+def _challenge_is_icon(challenge: Challenge | None) -> bool:
+    if challenge is None:
+        return False
+    from src.tasks.ikuuu_recognition import looks_like_icon_challenge
+
+    return looks_like_icon_challenge(_challenge_urls(challenge))
+
+
+def _reset_unsupported_challenge(driver, wait_until) -> bool:
+    """关闭极验弹层并重新点击验证按钮，争取拿到九宫格或文字题。"""
+    from selenium.common.exceptions import TimeoutException
+
+    close = _first_displayed(driver, ".geetest_close")
+    if close is None:
+        return False
+    _click_element(driver, close)
+    wait_for_geetest_overlay_gone(driver)
+    verify = _first_displayed(driver, ".geetest_btn_click") or _first_displayed(
+        driver, ".geetest_holder"
+    )
+    if verify is None:
+        return False
+    _click_element(driver, verify)
+    try:
+        wait_until(
+            8,
+            lambda d: _verified(d)
+            or (
+                (current := _snapshot(d)) is not None
+                and not _is_loading(d)
+                and not _challenge_is_icon(current)
+            ),
+        )
+    except TimeoutException:
+        return _verified(driver)
+    if _verified(driver):
+        return True
+    current = _snapshot(driver)
+    return current is not None and not _challenge_is_icon(current)
+
+
 def geetest_overlay_visible(driver) -> bool:
     from selenium.common.exceptions import StaleElementReferenceException
 
@@ -510,11 +605,32 @@ class CaptchaSolver:
                     if _verified(driver):
                         wait_for_geetest_overlay_gone(driver)
                         return True
-                    raise IkuuuCaptchaUnavailableError("未确认验证码成功，且无法刷新挑战")
+                    if _reset_unsupported_challenge(driver, wait_until):
+                        continue
+                    raise IkuuuCaptchaResetError("未确认验证码成功，且无法刷新挑战")
+                _wait_for_refresh_ready(driver)
+                refresh = _refresh_control(driver) or refresh
                 _click_refresh(driver, refresh)
-                wait_until(10, next_challenge_ready(challenge))
+                try:
+                    wait_until(4, next_challenge_ready(challenge))
+                except TimeoutException:
+                    if _verified(driver):
+                        wait_for_geetest_overlay_gone(driver)
+                        return True
+                    if _reset_unsupported_challenge(driver, wait_until):
+                        continue
+                    raise IkuuuCaptchaResetError("刷新后题目未变化，需要重新打开验证码")
+                if _verified(driver):
+                    wait_for_geetest_overlay_gone(driver)
+                    return True
+                if _challenge_is_icon(_snapshot(driver)):
+                    if _reset_unsupported_challenge(driver, wait_until):
+                        continue
+                    raise IkuuuCaptchaResetError("图标点选刷新后仍未换题，需要重新打开验证码")
             wait_for_geetest_overlay_gone(driver)
             return True
+        except IkuuuCaptchaResetError:
+            raise
         except IkuuuLoginRejectedError:
             raise
         except (TimeoutException, WebDriverException) as exc:

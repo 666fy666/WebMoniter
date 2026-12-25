@@ -35,6 +35,7 @@ from src.push_channel.manager import UnifiedPushManager, build_push_manager
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours, parse_checkin_time
 from src.tasks.ikuuu_captcha import (
     CaptchaSolver,
+    IkuuuCaptchaResetError,
     IkuuuLoginRejectedError,
     _verified,
     wait_for_geetest_overlay_gone,
@@ -1031,55 +1032,69 @@ def _login_and_get_cookie_sync(cfg: CheckinConfig) -> str | None:
             logger.debug("ikuuu签到：设置中文请求头失败：%s", exc)
 
         wait = WebDriverWait(driver, 20)
-        logger.debug("ikuuu签到：打开登录页 %s", cfg.login_url)
-        driver.get(cfg.login_url)
-
-        email_input = wait.until(
-            expected_conditions.presence_of_element_located((By.CSS_SELECTOR, "#email"))
-        )
-        password_input = wait.until(
-            expected_conditions.presence_of_element_located((By.CSS_SELECTOR, "#password"))
-        )
-        email_input.clear()
-        email_input.send_keys(cfg.email)
-        password_input.clear()
-        password_input.send_keys(cfg.password)
-
-        solver = CaptchaSolver()
-        try:
-            verify_button = WebDriverWait(driver, 5).until(
-                expected_conditions.element_to_be_clickable(
-                    (By.CSS_SELECTOR, ".geetest_btn_click, .geetest_holder")
+        for captcha_attempt in range(1, _IKUUU_MAX_RETRIES + 1):
+            if captcha_attempt > 1:
+                logger.info(
+                    "ikuuu签到：图标题或刷新未换题，重载登录页后重试（%d/%d）",
+                    captcha_attempt,
+                    _IKUUU_MAX_RETRIES,
                 )
+            logger.debug("ikuuu签到：打开登录页 %s", cfg.login_url)
+            driver.get(cfg.login_url)
+
+            email_input = wait.until(
+                expected_conditions.presence_of_element_located((By.CSS_SELECTOR, "#email"))
             )
-            verify_button.click()
-            logger.debug("ikuuu签到：已点击验证按钮")
-            solver.solve_if_present(driver, wait_for_challenge=True)
-        except TimeoutException:
-            logger.debug("ikuuu签到：未发现验证按钮，继续提交登录")
+            password_input = wait.until(
+                expected_conditions.presence_of_element_located((By.CSS_SELECTOR, "#password"))
+            )
+            email_input.clear()
+            email_input.send_keys(cfg.email)
+            password_input.clear()
+            password_input.send_keys(cfg.password)
 
-        if not _verified(driver):
-            solver.solve_if_present(driver)
-        _click_login_submit(driver, wait)
-        try:
-            wait.until(lambda browser: _login_completed(browser, cfg, solver))
-        except TimeoutException as exc:
-            raise IkuuuLoginRejectedError(
-                "登录超时：未确认进入已认证用户页面；可能存在未完成的验证码或站点页面变化"
-            ) from exc
+            solver = CaptchaSolver()
+            try:
+                try:
+                    verify_button = WebDriverWait(driver, 5).until(
+                        expected_conditions.element_to_be_clickable(
+                            (By.CSS_SELECTOR, ".geetest_btn_click, .geetest_holder")
+                        )
+                    )
+                    verify_button.click()
+                    logger.debug("ikuuu签到：已点击验证按钮")
+                    solver.solve_if_present(driver, wait_for_challenge=True)
+                except TimeoutException:
+                    logger.debug("ikuuu签到：未发现验证按钮，继续提交登录")
 
-        cookies = driver.get_cookies()
-        cookie_string = "; ".join(
-            f"{cookie['name']}={cookie['value']}"
-            for cookie in cookies
-            if cookie.get("name") and cookie.get("value") is not None
-        )
-        if not cookie_string:
-            logger.error("ikuuu签到：浏览器登录后未获取到 Cookie")
-            return None
+                if not _verified(driver):
+                    solver.solve_if_present(driver)
+                _click_login_submit(driver, wait)
+                try:
+                    wait.until(lambda browser: _login_completed(browser, cfg, solver))
+                except TimeoutException as exc:
+                    raise IkuuuLoginRejectedError(
+                        "登录超时：未确认进入已认证用户页面；可能存在未完成的验证码或站点页面变化"
+                    ) from exc
+            except IkuuuCaptchaResetError:
+                if captcha_attempt >= _IKUUU_MAX_RETRIES:
+                    logger.warning("ikuuu签到：图标题挑战连续无法换题，交由外层登录重试")
+                    return None
+                continue
 
-        logger.debug("ikuuu签到：浏览器登录完成，已获取 Cookie")
-        return cookie_string
+            cookies = driver.get_cookies()
+            cookie_string = "; ".join(
+                f"{cookie['name']}={cookie['value']}"
+                for cookie in cookies
+                if cookie.get("name") and cookie.get("value") is not None
+            )
+            if not cookie_string:
+                logger.error("ikuuu签到：浏览器登录后未获取到 Cookie")
+                return None
+
+            logger.debug("ikuuu签到：浏览器登录完成，已获取 Cookie")
+            return cookie_string
+        return None
 
     except (_IkuuuBrowserUnavailableError, IkuuuLoginRejectedError):
         raise
@@ -1119,9 +1134,13 @@ async def _login_and_get_cookie(session: aiohttp.ClientSession, cfg: CheckinConf
                     from src.tasks.ikuuu_captcha import IkuuuCaptchaUnavailableError
 
                     raise IkuuuCaptchaUnavailableError("验证码模型或挑战不可用") from exc
-                if exc.kind == "IkuuuLoginRejectedError":
+                if exc.kind == "IkuuuCaptchaResetError":
+                    logger.warning("ikuuu签到：验证码需要重新打开或重载登录页，准备重试")
+                    cookie = None
+                elif exc.kind == "IkuuuLoginRejectedError":
                     raise IkuuuLoginRejectedError("验证码或账号验证失败") from exc
-                raise _IkuuuBrowserUnavailableError("浏览器环境不可用") from exc
+                else:
+                    raise _IkuuuBrowserUnavailableError("浏览器环境不可用") from exc
         except IkuuuLoginRejectedError:
             # 验证码或账号错误不是域名错误，交给调用者推送具体原因。
             raise
