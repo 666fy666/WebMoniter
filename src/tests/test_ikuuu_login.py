@@ -49,6 +49,22 @@ def test_hidden_challenge_does_not_block_login():
     require_supported_challenge(SimpleNamespace(find_elements=lambda *args: [panel]))
 
 
+def _page_driver(url, *, logout=False, logout_displayed=True, dashboard=False, login_form=False):
+    hidden_logout = SimpleNamespace(is_displayed=lambda: logout_displayed)
+    visible_login = SimpleNamespace(is_displayed=lambda: True)
+
+    def find_elements(by, selector):
+        if login_form and ("email" in selector or "password" in selector):
+            return [visible_login]
+        if "logout" in selector:
+            return [hidden_logout] if logout else []
+        if dashboard and ("checkin" in selector or selector == "#checkin"):
+            return [SimpleNamespace(is_displayed=lambda: False)]
+        return []
+
+    return SimpleNamespace(current_url=url, find_elements=find_elements)
+
+
 @pytest.mark.parametrize(
     ("url", "logout", "authenticated"),
     [
@@ -59,10 +75,22 @@ def test_hidden_challenge_does_not_block_login():
     ],
 )
 def test_authenticated_page_requires_origin_path_and_logout(url, logout, authenticated):
-    driver = SimpleNamespace(
-        current_url=url, find_elements=lambda *args: [SimpleNamespace(is_displayed=lambda: logout)]
+    assert module._authenticated_user_page(_page_driver(url, logout=logout), config()) is authenticated
+
+
+def test_authenticated_page_accepts_hidden_logout_and_dashboard_markers():
+    assert module._authenticated_user_page(
+        _page_driver("https://ikuuu.top/user", logout=True, logout_displayed=False),
+        config(),
     )
-    assert module._authenticated_user_page(driver, config()) is authenticated
+    assert module._authenticated_user_page(
+        _page_driver("https://ikuuu.top/user", dashboard=True),
+        config(),
+    )
+    assert not module._authenticated_user_page(
+        _page_driver("https://ikuuu.top/user", logout=True, login_form=True),
+        config(),
+    )
 
 
 @pytest.mark.asyncio
@@ -266,10 +294,20 @@ def test_login_submit_falls_back_to_script_click(monkeypatch):
 def test_visible_second_factor_stops_login():
     driver = SimpleNamespace(
         find_elements=lambda by, selector: (
-            [SimpleNamespace(is_displayed=lambda: True)] if selector == "#2fa-form" else []
+            [SimpleNamespace(is_displayed=lambda: True)] if selector == '[id="2fa-form"]' else []
         )
     )
     assert "二步验证" in (module._visible_login_challenge(driver) or "")
+
+
+def test_invalid_challenge_selector_does_not_crash_login_check():
+    def find_elements(by, selector):
+        if selector == '[id="2fa-form"]':
+            raise RuntimeError("invalid selector: An invalid or illegal selector was specified")
+        return []
+
+    driver = SimpleNamespace(find_elements=find_elements)
+    assert module._visible_login_challenge(driver) is None
 
 
 @pytest.mark.parametrize(

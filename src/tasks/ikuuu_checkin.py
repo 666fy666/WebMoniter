@@ -670,6 +670,28 @@ class _IkuuuBrowserUnavailableError(RuntimeError):
     """浏览器或 WebDriver 环境缺失，重试域名无法恢复。"""
 
 
+def _dom_has(driver, selector: str) -> bool:
+    try:
+        return bool(driver.find_elements("css selector", selector))
+    except Exception:
+        return False
+
+
+def _visible_login_form(driver) -> bool:
+    for selector in ('input[name="email"]', 'input[type="password"]'):
+        try:
+            elements = driver.find_elements("css selector", selector)
+        except Exception:
+            continue
+        for element in elements:
+            try:
+                if element.is_displayed():
+                    return True
+            except Exception:
+                continue
+    return False
+
+
 def _authenticated_user_page(driver, cfg: CheckinConfig) -> bool:
     current = urlparse(driver.current_url)
     expected = urlparse(cfg.user_page_url)
@@ -677,23 +699,29 @@ def _authenticated_user_page(driver, cfg: CheckinConfig) -> bool:
         return False
     if current.path != "/user" and not current.path.startswith("/user/"):
         return False
-    return any(
-        element.is_displayed()
-        for element in driver.find_elements(
-            "css selector", 'a[href="/auth/logout"], a[href$="/auth/logout"]'
-        )
+    if _visible_login_form(driver) or _visible_login_challenge(driver):
+        return False
+    logout_selector = (
+        'a[href="/auth/logout"], a[href$="/auth/logout"], '
+        'a[href="/user/logout"], a[href$="/user/logout"]'
     )
+    dashboard_selector = '#checkin, a[href="/user/checkin"], [onclick*="checkin"], .checkin'
+    return _dom_has(driver, logout_selector) or _dom_has(driver, dashboard_selector)
 
 
 def _visible_login_challenge(driver) -> str | None:
     """识别登录后的二次验证阶段；这些步骤需要人工完成，无法用邮箱密码自动继续。"""
     checks = (
-        ("#2fa-form", "账号开启了二步验证，当前无法自动完成登录"),
+        ('[id="2fa-form"]', "账号开启了二步验证，当前无法自动完成登录"),
         ("#email-verification-form", "登录需要邮箱验证码，当前无法自动完成登录"),
         (".reverse-email-verify-form", "登录需要向站点发送验证邮件，当前无法自动完成登录"),
     )
     for selector, message in checks:
-        for element in driver.find_elements("css selector", selector):
+        try:
+            elements = driver.find_elements("css selector", selector)
+        except Exception:
+            continue
+        for element in elements:
             try:
                 if element.is_displayed():
                     return message

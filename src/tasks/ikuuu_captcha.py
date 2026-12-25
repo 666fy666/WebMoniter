@@ -414,17 +414,50 @@ def wait_for_geetest_overlay_gone(driver, timeout: float = 5) -> None:
         return
 
 
+_FAILURE_TEXT = ("验证失败", "请重新尝试", "再试一次")
+_FAILURE_CSS = (
+    ".geetest_fail, [class*='geetest_fail'], .geetest_error, "
+    ".geetest_result_tips, .geetest_tip, .geetest_panel, .geetest_box"
+)
+
+
+def _captcha_failed(driver) -> bool:
+    from selenium.common.exceptions import StaleElementReferenceException
+
+    try:
+        elements = driver.find_elements("css selector", _FAILURE_CSS)
+    except StaleElementReferenceException:
+        return False
+    for element in elements:
+        try:
+            classes = element.get_attribute("class") or ""
+            if not isinstance(classes, str):
+                classes = ""
+            if element.is_displayed() and (
+                "geetest_fail" in classes or "geetest_error" in classes
+            ):
+                return True
+            if not element.is_displayed():
+                continue
+            text = element.text or ""
+            getter = getattr(element, "get_attribute", None)
+            if getter is not None and not text.strip():
+                text = getter("textContent") or ""
+            lowered = text.lower()
+            if any(token in text for token in _FAILURE_TEXT) or any(
+                token in lowered for token in ("fail", "retry", "error", "try again")
+            ):
+                return True
+        except StaleElementReferenceException:
+            continue
+    return False
+
+
 def _result(driver, previous: Challenge) -> str | bool:
     if _verified(driver):
         return "success"
-    for element in driver.find_elements("css selector", ".geetest_result_tips, .geetest_tip"):
-        text = element.text or ""
-        lowered = text.lower()
-        if element.is_displayed() and (
-            any(token in text for token in ("失败", "重试", "错误"))
-            or any(token in lowered for token in ("fail", "retry", "error", "try again"))
-        ):
-            return "failed"
+    if _captcha_failed(driver):
+        return "failed"
     current = _snapshot(driver)
     if current is not None and current != previous:
         return "changed"
@@ -521,10 +554,14 @@ class CaptchaSolver:
                 wait_for_geetest_overlay_gone(driver)
                 return True
             while not _verified(driver):
+                if _captcha_failed(driver):
+                    raise IkuuuCaptchaResetError("验证失败，请重新尝试")
                 challenge = _snapshot(driver)
                 if challenge is None:
                     if self.rounds:
-                        raise IkuuuCaptchaUnavailableError("图片挑战已消失，但未确认验证成功")
+                        if _captcha_failed(driver):
+                            raise IkuuuCaptchaResetError("验证失败，请重新尝试")
+                        raise IkuuuCaptchaResetError("图片挑战已消失，但未确认验证成功")
                     return False
                 if self.rounds >= MAX_CHALLENGE_ROUNDS:
                     raise IkuuuCaptchaUnavailableError(
@@ -586,6 +623,8 @@ class CaptchaSolver:
                 if result == "success" or _verified(driver):
                     wait_for_geetest_overlay_gone(driver)
                     return True
+                if _captcha_failed(driver):
+                    raise IkuuuCaptchaResetError("验证失败，请重新尝试")
                 if result == "changed":
                     wait_until(10, next_challenge_ready(challenge))
                     continue

@@ -517,6 +517,29 @@ def test_panel_disappearing_is_not_proof_of_success(browser, monkeypatch):
         captcha.CaptchaSolver().solve_if_present(driver)
 
 
+def test_geetest_retry_failure_raises_reset_error(browser, monkeypatch):
+    _, driver, _, refresh = browser
+    failure = Mock(text="验证失败 请重新尝试")
+    failure.is_displayed.return_value = True
+    failure.get_attribute.return_value = "geetest_panel geetest_fail"
+    driver.find_elements.side_effect = (
+        lambda by, css: [failure] if "geetest_fail" in css or "geetest_result_tips" in css else []
+    )
+    monkeypatch.setattr(captcha, "_result", lambda *args: "failed")
+    with pytest.raises(captcha.IkuuuCaptchaResetError, match="验证失败"):
+        captcha.CaptchaSolver().solve_if_present(driver)
+    refresh.click.assert_not_called()
+
+
+def test_disappeared_challenge_after_attempt_is_retryable_reset(browser):
+    state, driver, _, _ = browser
+    state.challenge = None
+    solver = captcha.CaptchaSolver()
+    solver.rounds = 1
+    with pytest.raises(captcha.IkuuuCaptchaResetError, match="图片挑战已消失"):
+        solver.solve_if_present(driver)
+
+
 def test_english_failure_message_is_detected(monkeypatch):
     driver = Mock()
     failure = Mock(text="Verification failed, please try again")
