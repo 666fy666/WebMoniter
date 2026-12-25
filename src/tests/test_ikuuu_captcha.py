@@ -54,6 +54,89 @@ def browser(monkeypatch):
     return state, driver, items, refresh
 
 
+def _widget(text="", classes="", displayed=True, value="", tag="div"):
+    element = Mock()
+    element.text = text
+    element.tag_name = tag
+    element.is_displayed.return_value = displayed
+    element.get_attribute.side_effect = lambda name: {
+        "class": classes,
+        "textContent": text,
+        "value": value,
+    }.get(name, "")
+    return element
+
+
+def test_verified_accepts_passed_widget_text_and_hidden_tokens():
+    passed = _widget(text="验证通过\n2.3 秒的速度超过 94% 的用户", classes="geetest_holder")
+    driver = Mock()
+    driver.find_elements.side_effect = lambda by, css: [passed] if "geetest_holder" in css else []
+    assert captcha._verified(driver)
+
+    token = _widget(value="pass-token", displayed=False)
+    driver.find_elements.side_effect = lambda by, css: [token] if "pass_token" in css else []
+    assert captcha._verified(driver)
+
+    empty = _widget(value="", displayed=False)
+    driver.find_elements.side_effect = lambda by, css: [empty] if "pass_token" in css else []
+    assert not captcha._verified(driver)
+
+
+def test_second_solve_returns_immediately_when_already_verified(browser, monkeypatch):
+    state, driver, _, refresh = browser
+    state.verified = True
+    state.challenge = None
+    solver = captcha.CaptchaSolver()
+    solver.rounds = 1
+    monkeypatch.setattr(captcha, "wait_for_geetest_overlay_gone", lambda *args, **kwargs: None)
+    assert solver.solve_if_present(driver)
+    refresh.click.assert_not_called()
+
+
+def test_icon_refresh_accepts_div_and_falls_back_to_script_click(browser, monkeypatch):
+    from selenium.common.exceptions import WebDriverException
+
+    state, driver, _, refresh = browser
+    refresh.tag_name = "div"
+    state.challenge = captcha.Challenge(
+        "请在下图依次点击",
+        "https://static.geetest.com/captcha/icon/background-a.jpg",
+        (
+            "https://static.geetest.com/icon/one.png",
+            "https://static.geetest.com/icon/two.png",
+            "https://static.geetest.com/icon/three.png",
+        ),
+        3,
+        captcha.CaptchaKind.WORD,
+    )
+
+    def change(_element=None):
+        old = state.challenge
+        state.challenge = captcha.Challenge(
+            old.title, old.background + "x", old.prompt, old.count, old.kind
+        )
+
+    refresh.click.side_effect = WebDriverException("not clickable")
+    driver.execute_script.side_effect = lambda script, element: change()
+    monkeypatch.setattr(
+        captcha,
+        "_predict_challenge",
+        Mock(side_effect=[recognition.RecognitionFailedError("图标"), [(0.2, 0.3), (0.5, 0.6), (0.8, 0.4)]]),
+    )
+    monkeypatch.setattr(captcha, "_click_choice", Mock())
+    monkeypatch.setattr(
+        captcha,
+        "_panel",
+        lambda d: SimpleNamespace(find_elements=lambda *args: [object()] * 3),
+    )
+    monkeypatch.setattr(captcha, "_result", lambda *args: "success")
+    monkeypatch.setattr(captcha, "wait_for_geetest_overlay_gone", lambda *args, **kwargs: None)
+    solver = captcha.CaptchaSolver()
+    assert solver.solve_if_present(driver)
+    assert solver.rounds == 2
+    driver.execute_script.assert_called()
+
+
 def test_success_waits_until_geetest_overlay_disappears(browser, monkeypatch):
     from selenium.common.exceptions import TimeoutException
     from selenium.webdriver.support import ui

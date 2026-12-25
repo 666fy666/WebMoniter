@@ -36,6 +36,7 @@ from src.settings.config import AppConfig, get_config, is_in_quiet_hours, parse_
 from src.tasks.ikuuu_captcha import (
     CaptchaSolver,
     IkuuuLoginRejectedError,
+    _verified,
     wait_for_geetest_overlay_gone,
 )
 
@@ -721,7 +722,8 @@ def _login_completed(driver, cfg: CheckinConfig, solver: CaptchaSolver) -> bool:
             )
         ):
             raise IkuuuLoginRejectedError("站点拒绝登录，请检查账号、密码或账号状态")
-    solver.solve_if_present(driver)
+    if not _verified(driver):
+        solver.solve_if_present(driver)
     return False
 
 
@@ -1056,7 +1058,8 @@ def _login_and_get_cookie_sync(cfg: CheckinConfig) -> str | None:
         except TimeoutException:
             logger.debug("ikuuu签到：未发现验证按钮，继续提交登录")
 
-        solver.solve_if_present(driver)
+        if not _verified(driver):
+            solver.solve_if_present(driver)
         _click_login_submit(driver, wait)
         try:
             wait.until(lambda browser: _login_completed(browser, cfg, solver))

@@ -195,22 +195,99 @@ _OVERLAY_CSS = (
 )
 
 
+_SUCCESS_TEXT = ("验证通过", "验证成功", "verification succeeded", "verification passed")
+_SUCCESS_CLASS = ("geetest_success", "geetest_lock_success", "geetest_btn_success")
+_SUCCESS_WIDGET_CSS = (
+    ".geetest_success, .geetest_success_radar_tip, .geetest_success_radar, "
+    ".geetest_lock_success, .geetest_btn_success, .geetest_captcha, .geetest_holder, "
+    ".geetest_btn, .geetest_radar_tip, .geetest_status, .geetest_btn_click"
+)
+_PASS_INPUT_CSS = (
+    'input[name="pass_token"], input[name="captcha_output"], input[name="geetest_validate"]'
+)
+
+
+def _element_text(element) -> str:
+    text = getattr(element, "text", "") or ""
+    if isinstance(text, str) and text.strip():
+        return text
+    getter = getattr(element, "get_attribute", None)
+    if getter is None:
+        return ""
+    value = getter("textContent") or getter("innerText") or ""
+    return value if isinstance(value, str) else ""
+
+
 def _verified(driver) -> bool:
     from selenium.common.exceptions import StaleElementReferenceException
 
     try:
-        elements = driver.find_elements(
-            "css selector", ".geetest_success, .geetest_success_radar_tip, .geetest_success_radar"
-        )
+        widgets = driver.find_elements("css selector", _SUCCESS_WIDGET_CSS)
     except StaleElementReferenceException:
-        return False
-    for element in elements:
+        widgets = []
+    for element in widgets:
         try:
-            if element.is_displayed():
+            classes = element.get_attribute("class") or ""
+            if any(token in classes for token in _SUCCESS_CLASS) and element.is_displayed():
+                return True
+            if not element.is_displayed():
+                continue
+            text = _element_text(element).lower()
+            if any(token in text for token in _SUCCESS_TEXT):
                 return True
         except StaleElementReferenceException:
             continue
+    try:
+        inputs = driver.find_elements("css selector", _PASS_INPUT_CSS)
+    except StaleElementReferenceException:
+        return False
+    for element in inputs:
+        try:
+            value = element.get_attribute("value") or ""
+        except StaleElementReferenceException:
+            continue
+        if isinstance(value, str) and value.strip():
+            return True
     return False
+
+
+def _refresh_control(driver):
+    from selenium.common.exceptions import StaleElementReferenceException
+
+    selectors = (
+        ".geetest_refresh",
+        "[aria-label*='刷新']",
+        "[aria-label*='Refresh']",
+        "[aria-label*='refresh']",
+    )
+    seen = []
+    for selector in selectors:
+        try:
+            elements = driver.find_elements("css selector", selector)
+        except StaleElementReferenceException:
+            continue
+        for element in elements:
+            if element in seen:
+                continue
+            seen.append(element)
+            try:
+                tag = (element.tag_name or "").lower()
+                if tag not in {"button", "div", "a", "span"}:
+                    continue
+                if element.is_displayed():
+                    return element
+            except StaleElementReferenceException:
+                continue
+    return None
+
+
+def _click_refresh(driver, refresh) -> None:
+    from selenium.common.exceptions import WebDriverException
+
+    try:
+        refresh.click()
+    except WebDriverException:
+        driver.execute_script("arguments[0].click();", refresh)
 
 
 def geetest_overlay_visible(driver) -> bool:
@@ -340,8 +417,14 @@ class CaptchaSolver:
             return ready
 
         try:
+            if _verified(driver):
+                wait_for_geetest_overlay_gone(driver)
+                return True
             if wait_for_challenge:
                 wait_until(10, lambda d: _verified(d) or _snapshot(d))
+            if _verified(driver):
+                wait_for_geetest_overlay_gone(driver)
+                return True
             while not _verified(driver):
                 challenge = _snapshot(driver)
                 if challenge is None:
@@ -422,17 +505,13 @@ class CaptchaSolver:
                         continue
                     except TimeoutException:
                         pass
-                refresh = next(
-                    (
-                        button
-                        for button in driver.find_elements("css selector", ".geetest_refresh")
-                        if button.is_displayed() and button.tag_name == "button"
-                    ),
-                    None,
-                )
+                refresh = _refresh_control(driver)
                 if refresh is None:
+                    if _verified(driver):
+                        wait_for_geetest_overlay_gone(driver)
+                        return True
                     raise IkuuuCaptchaUnavailableError("未确认验证码成功，且无法刷新挑战")
-                refresh.click()
+                _click_refresh(driver, refresh)
                 wait_until(10, next_challenge_ready(challenge))
             wait_for_geetest_overlay_gone(driver)
             return True
