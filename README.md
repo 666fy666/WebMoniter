@@ -214,9 +214,12 @@ bash install.sh source
 - [666fy666](https://github.com/666fy666) — 维护者
 - **Grok Bot** — AI 协作助手 / Contributor Bot
 
-<a href="https://github.com/666fy666/WebMoniter/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=666fy666/WebMoniter" alt="Contributors" />
-</a>
+<p>
+  <a href="https://github.com/666fy666/WebMoniter/graphs/contributors">
+    <img src="https://contrib.rocks/image?repo=666fy666/WebMoniter" alt="Contributors" height="64" />
+  </a>
+  <img src="docs/assets/grok-bot-avatar.png" alt="Grok Bot" width="64" height="64" />
+</p>
 
 ---
 
