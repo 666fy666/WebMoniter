@@ -232,7 +232,14 @@ def _browser_required(config: Any | None) -> tuple[bool, list[str]]:
     if bool(getattr(config, "rainyun_enable", False)):
         tasks.append("rainyun_checkin")
     if bool(getattr(config, "weibo_cookie_refresh_enable", False)):
-        tasks.append("weibo_cookie_refresh")
+        cookiecloud_ready = bool(
+            getattr(config, "cookiecloud_enabled", False)
+            and str(getattr(config, "cookiecloud_url", "") or "").strip()
+            and str(getattr(config, "cookiecloud_uuid", "") or "").strip()
+            and str(getattr(config, "cookiecloud_password", "") or "").strip()
+        )
+        if not cookiecloud_ready:
+            tasks.append("weibo_cookie_refresh")
     return bool(tasks), tasks
 
 

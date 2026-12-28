@@ -39,6 +39,7 @@ const titles: Record<string, string> = {
   quiet_hours: '免打扰',
   plugins: '扩展任务',
   log_cleanup: '日志清理',
+  cookiecloud: 'CookieCloud',
 }
 function title(key: string) {
   return (

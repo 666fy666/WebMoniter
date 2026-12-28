@@ -90,6 +90,10 @@ class RefreshSummary:
     conflicts: tuple[str, ...]
     failures: tuple[str, ...]
     wrote_file: bool
+    cookiecloud_used: bool = False
+    sub_rotated: bool | None = None
+    sub_unchanged_days: float | None = None
+    sub_stale_warning: bool = False
 
     @property
     def success(self) -> bool:
@@ -599,10 +603,26 @@ def _build_config_updates(
     return updates, renewed_targets, failures
 
 
+def _sub_status_line(summary: RefreshSummary) -> str:
+    if summary.sub_rotated is True:
+        return "登录凭证 SUB：已轮换"
+    if summary.sub_rotated is False:
+        days = summary.sub_unchanged_days
+        if days is None:
+            return "登录凭证 SUB：未变化"
+        return f"登录凭证 SUB：未变化（已持续 {days:.1f} 天）"
+    return "登录凭证 SUB：未能确认是否轮换"
+
+
 def _format_push(summary: RefreshSummary) -> tuple[str, str]:
     if summary.success:
         title = "微博 Cookie 刷新成功"
-        status = "✅ 全部 Cookie 已完成静默续期"
+        if summary.cookiecloud_used:
+            status = "✅ 已从 CookieCloud 同步并通过微博接口校验"
+        elif summary.sub_rotated:
+            status = "✅ 全部 Cookie 已完成静默续期，且 SUB 已轮换"
+        else:
+            status = "✅ 辅助 Cookie 已续期；登录凭证 SUB 未轮换"
     elif summary.renewed_targets:
         title = "微博 Cookie 刷新部分失败"
         status = "⚠️ 部分 Cookie 已续期，其余保留旧配置"
@@ -616,7 +636,14 @@ def _format_push(summary: RefreshSummary) -> tuple[str, str]:
         f"续期成功：{summary.renewed_targets}",
         f"唯一 Cookie：{summary.unique_cookies}",
         f"写回字段：{len(summary.changed_fields)}",
+        _sub_status_line(summary),
     ]
+    if summary.cookiecloud_used:
+        lines.append("来源：CookieCloud")
+    if summary.sub_stale_warning:
+        lines.append(
+            "SUB 已连续多日未变化，请在桌面浏览器打开 weibo.com，让 CookieCloud 同步新会话"
+        )
     if summary.conflicts:
         lines.append("并发冲突：" + "、".join(summary.conflicts))
     if summary.failures:
@@ -658,9 +685,92 @@ async def _send_summary_safely(config: AppConfig, summary: RefreshSummary) -> No
         logger.error("微博 Cookie 刷新：结果推送流程异常（%s）", type(exc).__name__)
 
 
+async def _send_sub_stale_reminder(config: AppConfig, unchanged_days: float) -> None:
+    warning_days = int(getattr(config, "cookiecloud_sub_unchanged_warning_days", 6) or 6)
+    description = (
+        f"微博登录凭证 SUB 已连续 {unchanged_days:.1f} 天未变化"
+        f"（告警阈值 {warning_days} 天）。\n"
+        "请在桌面浏览器打开 weibo.com，确认仍保持登录，"
+        "以便 CookieCloud 同步新的会话 Cookie。"
+    )
+    logger.warning("微博 Cookie 刷新：%s", description.replace("\n", " "))
+    async with push_manager_context(
+        config,
+        logger,
+        push_channels=list(config.weibo_push_channels or []),
+        init_fail_prefix="微博 Cookie 刷新：",
+    ) as push:
+        await send_news_if_allowed(
+            push,
+            config,
+            logger,
+            quiet_log="微博 Cookie 刷新：当前处于免打扰时段，不发送 SUB 未变化提醒",
+            error_log="微博 Cookie 刷新：发送 SUB 未变化提醒失败：%s",
+            title="微博 SUB 登录凭证长时间未更新",
+            description=description,
+            to_url=WEIBO_HOME_URL,
+            picurl="",
+            btntxt="打开微博",
+        )
+
+
+def _observe_refresh_sub(cookie_string: str) -> tuple[bool | None, float | None]:
+    from src.core.weibo_cookie_state import observe_sub_cookie
+
+    if not cookie_string or "SUB=" not in cookie_string:
+        return None, None
+    observation = observe_sub_cookie(cookie_string)
+    return observation.rotated, observation.unchanged_days
+
+
+async def _run_cookiecloud_refresh(config: AppConfig) -> TaskOutcome | None:
+    from src.core.cookiecloud import cookiecloud_ready
+    from src.tasks.weibo_cookie_sync import pull_and_apply_cookiecloud, sub_stale_warning_needed
+
+    if not cookiecloud_ready(config):
+        return None
+
+    logger.info("微博 Cookie 刷新：CookieCloud 已启用，开始拉取最新微博 Cookie")
+    result = await pull_and_apply_cookiecloud(config)
+    observation = result.observation
+    stale = bool(result.success and sub_stale_warning_needed(config, observation))
+    summary = RefreshSummary(
+        total_targets=1,
+        renewed_targets=1 if result.success else 0,
+        unique_cookies=1,
+        changed_fields=result.changed_fields,
+        conflicts=(),
+        failures=() if result.success else (result.error or "CookieCloud 同步失败",),
+        wrote_file=result.wrote_file,
+        cookiecloud_used=True,
+        sub_rotated=None if observation is None else observation.rotated,
+        sub_unchanged_days=None if observation is None else observation.unchanged_days,
+        sub_stale_warning=stale,
+    )
+    if result.success:
+        logger.info(
+            "微博 Cookie 刷新：CookieCloud 同步成功（SUB %s）",
+            "已轮换" if observation and observation.rotated else "未变化",
+        )
+        await _send_summary_safely(config, summary)
+        if stale and observation is not None:
+            try:
+                await _send_sub_stale_reminder(config, observation.unchanged_days)
+            except Exception as exc:  # noqa: BLE001
+                logger.error("微博 Cookie 刷新：SUB 未变化提醒流程异常（%s）", type(exc).__name__)
+        return TASK_SUCCESS
+
+    logger.warning("微博 Cookie 刷新：CookieCloud 同步失败，将回退到原有浏览器续期")
+    return None
+
+
 async def run_weibo_cookie_refresh_once() -> TaskOutcome:
     """刷新配置中的微博与微博超话 Cookie，并发送一次脱敏汇总。"""
     config = get_config(reload=True)
+    cookiecloud_outcome = await _run_cookiecloud_refresh(config)
+    if cookiecloud_outcome is not None:
+        return cookiecloud_outcome
+
     snapshots = _collect_field_snapshots(config)
     unique_cookies = _unique_cookie_values(snapshots)
     requirements = _cookie_requirements(snapshots)
@@ -704,6 +814,25 @@ async def run_weibo_cookie_refresh_once() -> TaskOutcome:
         logger.warning("微博 Cookie 刷新：检测到配置并发修改，已跳过字段：%s", ", ".join(conflicts))
         failures.append("配置已被并发修改，冲突字段未覆盖")
 
+    observed_cookie = next(
+        (
+            result.cookie_string
+            for result in renewal_results.values()
+            if result.success and result.cookie_string
+        ),
+        unique_cookies[0],
+    )
+    sub_rotated, sub_unchanged_days = _observe_refresh_sub(observed_cookie)
+    from src.tasks.weibo_cookie_sync import sub_stale_warning_needed
+
+    stale = bool(
+        sub_rotated is False and sub_unchanged_days is not None and sub_stale_warning_needed(config)
+    )
+    if sub_rotated is False:
+        logger.info("微博 Cookie 刷新：本次未检测到 SUB 轮换，辅助字段可能已更新")
+    elif sub_rotated is True:
+        logger.info("微博 Cookie 刷新：检测到 SUB 已轮换")
+
     summary = RefreshSummary(
         total_targets=total_targets,
         renewed_targets=renewed_targets,
@@ -712,8 +841,16 @@ async def run_weibo_cookie_refresh_once() -> TaskOutcome:
         conflicts=conflicts,
         failures=tuple(failures),
         wrote_file=write_result.wrote_file,
+        sub_rotated=sub_rotated,
+        sub_unchanged_days=sub_unchanged_days,
+        sub_stale_warning=stale,
     )
     await _send_summary_safely(config, summary)
+    if stale and sub_unchanged_days is not None:
+        try:
+            await _send_sub_stale_reminder(config, sub_unchanged_days)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("微博 Cookie 刷新：SUB 未变化提醒流程异常（%s）", type(exc).__name__)
     logger.info(
         "微博 Cookie 刷新：执行结束（续期 %d/%d，写回字段 %d，失败 %d）",
         summary.renewed_targets,

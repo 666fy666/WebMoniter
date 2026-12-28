@@ -54,6 +54,7 @@ def secret_field(key: str) -> bool:
         "url",
         "payload",
         "headers",
+        "uuid",
     }
 
 

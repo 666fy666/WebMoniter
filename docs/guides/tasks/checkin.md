@@ -37,6 +37,32 @@ weibo:
 
 该任务需要 Selenium、Chrome/Chromium 与匹配的 chromedriver。Docker 请使用 `full` 镜像；源码运行请执行 `uv sync --extra rainyun`。路径特殊时使用 `CHROME_BIN`、`CHROMEDRIVER_PATH`。
 
+浏览器静默续期通常只会更新 `SUBP`、`XSRF-TOKEN`、`WBPSESS` 等辅助字段，不会轮换核心登录凭证 `SUB`。任务会比较刷新前后的 `SUB` 哈希：只有哈希变化才报告 SUB 已轮换；若 `SUB` 连续未变化达到 `cookiecloud.sub_unchanged_warning_days`（默认 6 天），会记录警告并提醒在桌面浏览器打开 `weibo.com`。
+
+### 使用 CookieCloud 自动同步
+
+将 [CookieCloud](https://github.com/easychen/CookieCloud) 部署到可访问的服务器，并在桌面浏览器安装扩展，同步 `weibo.com`（可选 `sina.com.cn`）Cookie。然后在 `config.yml` 中启用：
+
+```yaml
+weibo:
+  cookie_refresh_enable: true
+  cookie_refresh_time: "21:00"
+  cookie: "SUB=xxx; XSRF-TOKEN=xxx; ..."
+
+cookiecloud:
+  enabled: true
+  url: "http://127.0.0.1:8088"
+  uuid: "your-cookiecloud-uuid"
+  password: "your-cookiecloud-password"
+  domains:
+    - weibo.com
+    - sina.com.cn
+  recovery_cooldown_seconds: 1800
+  sub_unchanged_warning_days: 6
+```
+
+启用后，每日刷新任务会 `GET {url}/get/{uuid}`，按 CookieCloud 的 CryptoJS AES 格式解密，提取未过期的微博 Cookie，经现有微博接口校验通过后写回 `weibo.cookie`；若超话 Cookie 已配置且候选值含 `XSRF-TOKEN`，也会同步更新。微博监控或超话签到发现登录失效（例如接口返回 `ok=-100`）时，会按 `recovery_cooldown_seconds` 冷却尝试一次按需拉取，成功则重载配置并跳过本次失效告警。`cookiecloud.enabled` 默认为 `false`，未配置时行为与原来完全一致。日志不会输出明文 Cookie、`SUB`、密码或完整 UUID。
+
 ---
 
 ## 微博超话签到

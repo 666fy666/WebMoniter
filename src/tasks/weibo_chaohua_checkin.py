@@ -358,6 +358,9 @@ async def run_weibo_chaohua_checkin_once() -> bool:
         effective_cookies = [cfg.cookie.strip()]
     logger.info("微博超话签到：开始执行（共 %d 个 Cookie）", len(effective_cookies))
     any_success = False
+    recovered_once = False
+    recovered_cookie_global = ""
+    recovered_from_cookie = ""
 
     import aiohttp
 
@@ -376,6 +379,8 @@ async def run_weibo_chaohua_checkin_once() -> bool:
             logger.warning("微博超话签到：未配置任何推送通道，将仅在日志中记录结果")
 
         for idx, cookie_str in enumerate(effective_cookies):
+            if recovered_cookie_global and cookie_str == recovered_from_cookie:
+                cookie_str = recovered_cookie_global
             cfg_one = WeiboChaohuaCheckinConfig(
                 enable=cfg.enable,
                 cookie=cookie_str,
@@ -404,6 +409,37 @@ async def run_weibo_chaohua_checkin_once() -> bool:
                     cfg=cfg_one,
                 )
                 continue
+
+            if not success:
+                recovered_cookie = ""
+                if not recovered_once and _looks_like_cookie_failure(user_info_or_err):
+                    recovered_cookie = await _try_recover_chaohua_cookie(cookie_str)
+                    recovered_once = True
+                if recovered_cookie:
+                    recovered_from_cookie = cookie_str
+                    recovered_cookie_global = recovered_cookie
+                    logger.info(
+                        "微博超话签到：CookieCloud 已恢复登录态，正在重试第 %d 个账号", idx + 1
+                    )
+                    try:
+                        (
+                            success,
+                            user_info_or_err,
+                            success_count,
+                            already_signed_count,
+                            fail_count,
+                            total,
+                        ) = await asyncio.to_thread(_run_weibo_chaohua_sign_sync, recovered_cookie)
+                    except Exception as e:
+                        success = False
+                        user_info_or_err = f"恢复后重试异常：{e}"
+                    cfg_one = WeiboChaohuaCheckinConfig(
+                        enable=cfg.enable,
+                        cookie=recovered_cookie,
+                        cookies=[recovered_cookie],
+                        time=cfg.time,
+                        push_channels=cfg.push_channels,
+                    )
 
             if not success:
                 logger.error("微博超话签到：❌ 第 %d 个账号 %s", idx + 1, user_info_or_err)
@@ -473,6 +509,45 @@ async def _send_weibo_chaohua_push(
         )
     except Exception as exc:
         logger.error("微博超话签到：发送推送失败: %s", exc, exc_info=True)
+
+
+_COOKIE_FAILURE_MARKERS = (
+    "登录状态失效",
+    "Cookie 可能已失效",
+    "Cookie可能已失效",
+    "未识别到完整微博登录账号",
+    "请更新Cookie",
+    "请更新 Cookie",
+)
+
+
+def _looks_like_cookie_failure(message: str) -> bool:
+    text = str(message or "")
+    return any(marker in text for marker in _COOKIE_FAILURE_MARKERS)
+
+
+async def _try_recover_chaohua_cookie(current_cookie: str) -> str:
+    """超话签到发现登录失效时，按冷却时间尝试 CookieCloud 恢复。"""
+    from src.core.cookiecloud import cookiecloud_ready
+    from src.tasks.weibo_cookie_sync import try_recover_weibo_cookie_from_cookiecloud
+
+    config = get_config(reload=True)
+    if not cookiecloud_ready(config):
+        return ""
+    result = await try_recover_weibo_cookie_from_cookiecloud(config, reason="超话登录失效")
+    if not result.success:
+        if result.skipped_cooldown:
+            logger.info("微博超话签到：CookieCloud 按需恢复冷却中")
+        else:
+            logger.warning("微博超话签到：CookieCloud 按需恢复失败：%s", result.error)
+        return ""
+    refreshed = get_config(reload=True)
+    cookies = [
+        str(item).strip() for item in (refreshed.weibo_chaohua_cookies or []) if str(item).strip()
+    ]
+    if cookies:
+        return cookies[0]
+    return str(refreshed.weibo_chaohua_cookie or refreshed.weibo_cookie or current_cookie).strip()
 
 
 def _get_weibo_chaohua_trigger_kwargs(config: AppConfig) -> dict:

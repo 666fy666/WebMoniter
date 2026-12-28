@@ -580,6 +580,7 @@ PUSH_CHANNEL_SPECS: tuple[PushChannelSpec, ...] = (
 CONFIG_SECTION_ORDER: tuple[str, ...] = (
     "weibo",
     "weibo_chaohua",
+    "cookiecloud",
     "huya",
     "bilibili",
     "douyin",

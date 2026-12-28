@@ -115,6 +115,14 @@ class AppConfig(BaseModel):
     weibo_cookie: str = ""
     weibo_cookie_refresh_enable: bool = False  # 是否启用微博 Cookie 自动刷新
     weibo_cookie_refresh_time: str = "21:00"  # Cookie 刷新时间（格式：HH:MM）
+    # CookieCloud：从桌面浏览器同步加密 Cookie，默认关闭以保持现有部署不变
+    cookiecloud_enabled: bool = False
+    cookiecloud_url: str = ""
+    cookiecloud_uuid: str = ""
+    cookiecloud_password: str = ""
+    cookiecloud_domains: list[str] = Field(default_factory=lambda: ["weibo.com", "sina.com.cn"])
+    cookiecloud_recovery_cooldown_seconds: int = Field(default=1800, ge=60, le=86400)
+    cookiecloud_sub_unchanged_warning_days: int = Field(default=6, ge=1, le=30)
     weibo_uids: str = ""  # 逗号分隔的UID列表
     weibo_concurrency: int = 3  # 微博监控并发数，建议2-5（避免触发限流）
     weibo_push_channels: list[str] = Field(
@@ -626,6 +634,28 @@ def load_config_from_yml(yml_path: str = str(CONFIG_YAML_FILE)) -> dict:
             config_dict["rainyun_chrome_bin"] = str(rainyun["chrome_bin"]).strip()
         if rainyun.get("chromedriver_path"):
             config_dict["rainyun_chromedriver_path"] = str(rainyun["chromedriver_path"]).strip()
+
+        cookiecloud = yml_config.get("cookiecloud") or {}
+        if "enabled" in cookiecloud:
+            config_dict["cookiecloud_enabled"] = _coerce_bool(cookiecloud["enabled"])
+        if "domains" in cookiecloud:
+            raw_domains = cookiecloud["domains"]
+            domains: list[str] = []
+            if isinstance(raw_domains, str):
+                domains = [part.strip() for part in raw_domains.split(",") if part.strip()]
+            elif isinstance(raw_domains, list):
+                domains = [str(item).strip() for item in raw_domains if str(item).strip()]
+            if domains:
+                config_dict["cookiecloud_domains"] = domains
+        for yaml_key, config_key in (
+            ("recovery_cooldown_seconds", "cookiecloud_recovery_cooldown_seconds"),
+            ("sub_unchanged_warning_days", "cookiecloud_sub_unchanged_warning_days"),
+        ):
+            if yaml_key in cookiecloud:
+                try:
+                    config_dict[config_key] = int(cookiecloud[yaml_key])
+                except (TypeError, ValueError):
+                    pass
 
         # 推送通道配置（直接复制，需确保为 list 类型）
         if "push_channel" in yml_config:

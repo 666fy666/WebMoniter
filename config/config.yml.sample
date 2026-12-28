@@ -37,6 +37,23 @@ weibo_chaohua:
   push_channels: []  # 推送通道名称列表（可多选），为空时使用全部已配置的通道
 
 # ==========================================================================
+# CookieCloud 自动同步微博 Cookie（默认关闭，不影响现有配置）
+# ==========================================================================
+# 自建 CookieCloud 服务后，在桌面浏览器安装 CookieCloud 扩展并同步 weibo.com Cookie。
+# 启用后：每日 Cookie 刷新任务会拉取并校验最新 Cookie；监控/超话发现登录失效时也会按冷却时间尝试恢复。
+# 请同时开启 weibo.cookie_refresh_enable，以便每天自动拉取。密码与 UUID 仅保存在 config.yml，请限制文件权限。
+cookiecloud:
+  enabled: false  # 是否启用 CookieCloud 拉取；false 时完全保持原有刷新与告警行为
+  url: ""  # CookieCloud 服务地址，例如 http://127.0.0.1:8088
+  uuid: ""  # 扩展中配置的 UUID
+  password: ""  # 扩展中配置的端到端加密密码
+  domains:  # 提取 Cookie 的域名，匹配 weibo.com / .weibo.com 及其子域
+    - weibo.com
+    - sina.com.cn
+  recovery_cooldown_seconds: 1800  # 登录失效后按需拉取的冷却时间（秒），避免循环重试
+  sub_unchanged_warning_days: 6  # SUB 连续未变化达到该天数时告警，提醒在桌面浏览器打开微博
+
+# ==========================================================================
 # 虎牙监控配置
 # ==========================================================================
 # 获取房间号：从虎牙直播间 URL 获取，例如 https://www.huya.com/123456 → 房间号为 123456

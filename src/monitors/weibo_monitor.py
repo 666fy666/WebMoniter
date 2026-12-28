@@ -2144,9 +2144,22 @@ class WeiboMonitor(BaseMonitor):
             # 成功获取数据，如果之前被标记为过期，现在标记为有效
             await self.mark_cookie_valid()
         except CookieExpiredError as e:
-            # Cookie失效，使用基类统一处理
+            # Cookie失效：handle_cookie_expired 会先尝试 CookieCloud 恢复
             await self.handle_cookie_expired(e)
-            return  # 不再抛出异常，直接返回
+            from src.storage.cookie_cache import get_cookie_cache
+
+            if get_cookie_cache().is_valid(self.platform_name):
+                try:
+                    new_data = await self._get_info_for_process(uid, old_mid)
+                    await self.mark_cookie_valid()
+                except CookieExpiredError as retry_error:
+                    await super().handle_cookie_expired(retry_error)
+                    return
+                except Exception as retry_exc:
+                    self.logger.error(f"获取用户 {uid} 数据失败: {retry_exc}")
+                    return
+            else:
+                return
         except Exception as e:
             self.logger.error(f"获取用户 {uid} 数据失败: {e}")
             return
@@ -2700,6 +2713,39 @@ class WeiboMonitor(BaseMonitor):
         except Exception as e:
             self.logger.error(f"推送失败: {e}")
 
+    async def _reload_cookie_after_recovery(self) -> None:
+        """CookieCloud 写回后热重载监控 Cookie，并恢复有效状态。"""
+        new_config = get_config(reload=True)
+        self.config = new_config
+        self.weibo_config = new_config.get_weibo_config()
+        if self.session is not None:
+            self.session.headers["Cookie"] = self.weibo_config.cookie
+        await self.mark_cookie_valid()
+
+    async def _try_cookiecloud_recovery(self) -> bool:
+        """登录失效时按需从 CookieCloud 恢复；失败则交由原过期告警流程。"""
+        from src.core.cookiecloud import cookiecloud_ready
+        from src.tasks.weibo_cookie_sync import try_recover_weibo_cookie_from_cookiecloud
+
+        if not cookiecloud_ready(self.config):
+            return False
+        result = await try_recover_weibo_cookie_from_cookiecloud(self.config, reason="Cookie 失效")
+        if not result.success:
+            if result.skipped_cooldown:
+                self.logger.info("CookieCloud 按需恢复冷却中，继续按原流程处理失效 Cookie")
+            else:
+                self.logger.warning("CookieCloud 按需恢复失败：%s", result.error)
+            return False
+        await self._reload_cookie_after_recovery()
+        self.logger.info("CookieCloud 已恢复微博 Cookie，跳过本次失效告警")
+        return True
+
+    async def handle_cookie_expired(self, error: CookieExpiredError) -> None:
+        """先尝试 CookieCloud 恢复，失败后再走统一过期告警。"""
+        if await self._try_cookiecloud_recovery():
+            return
+        await super().handle_cookie_expired(error)
+
     async def push_cookie_expired_notification(self):
         """发送Cookie失效提醒"""
         await super().push_cookie_expired_notification()  # 调用基类方法检查推送服务
@@ -2785,6 +2831,9 @@ class WeiboMonitor(BaseMonitor):
                         verification_errors += 1
                         # 如果所有验证都失败，才跳过执行
                         if verification_errors >= max_verification_attempts:
+                            if await self._try_cookiecloud_recovery():
+                                verification_success = True
+                                break
                             self.logger.warning(
                                 "%s Cookie验证失败（已尝试%d个用户），跳过本次执行",
                                 self.monitor_name,

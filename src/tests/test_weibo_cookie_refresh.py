@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
 import pytest
 
@@ -452,6 +453,77 @@ async def test_send_summary_reuses_weibo_channels(monkeypatch) -> None:
     assert calls["context_kwargs"]["push_channels"] == ["ops"]
     assert calls["push"] is push
     assert calls["send_kwargs"]["quiet_log"].startswith("微博 Cookie 刷新")
+
+
+def test_push_summary_reports_sub_not_rotated() -> None:
+    summary = refresh.RefreshSummary(
+        total_targets=1,
+        renewed_targets=1,
+        unique_cookies=1,
+        changed_fields=("weibo.cookie",),
+        conflicts=(),
+        failures=(),
+        wrote_file=True,
+        sub_rotated=False,
+        sub_unchanged_days=6.0,
+        sub_stale_warning=True,
+    )
+
+    title, description = refresh._format_push(summary)
+
+    assert title == "微博 Cookie 刷新成功"
+    assert "SUB 未轮换" in description
+    assert "已轮换" not in description.split("登录凭证 SUB：", 1)[-1]
+    assert "连续多日未变化" in description
+
+
+@pytest.mark.asyncio
+async def test_cookiecloud_refresh_success_skips_browser(monkeypatch) -> None:
+    config = AppConfig(
+        weibo_cookie="SUB=old",
+        cookiecloud_enabled=True,
+        cookiecloud_url="http://127.0.0.1:8088",
+        cookiecloud_uuid="demo-uuid",
+        cookiecloud_password="demo-password",
+    )
+    seen: dict = {}
+
+    async def fake_pull(config_arg):
+        seen["pulled"] = True
+        from src.core.weibo_cookie_state import SubObservation
+
+        return SimpleNamespace(
+            success=True,
+            error="",
+            wrote_file=True,
+            changed_fields=("weibo.cookie",),
+            observation=SubObservation("abc", True, 0.0, False),
+        )
+
+    async def fake_send(config_arg, summary):
+        seen["summary"] = summary
+
+    async def fail_renew(*args, **kwargs):
+        raise AssertionError("CookieCloud 成功时不应启动浏览器续期")
+
+    monkeypatch.setattr(refresh, "get_config", lambda reload=False: config)
+    monkeypatch.setattr(refresh, "_send_summary", fake_send)
+    monkeypatch.setattr(refresh, "_renew_unique_cookies", fail_renew)
+    monkeypatch.setattr(
+        "src.tasks.weibo_cookie_sync.pull_and_apply_cookiecloud",
+        fake_pull,
+    )
+    monkeypatch.setattr(
+        "src.tasks.weibo_cookie_sync.sub_stale_warning_needed",
+        lambda config_arg, observation=None: False,
+    )
+
+    outcome = await refresh.run_weibo_cookie_refresh_once()
+
+    assert outcome is TASK_SUCCESS
+    assert seen["pulled"] is True
+    assert seen["summary"].cookiecloud_used is True
+    assert seen["summary"].sub_rotated is True
 
 
 def test_push_summary_never_contains_cookie_value() -> None:
