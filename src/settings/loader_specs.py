@@ -112,6 +112,14 @@ CONFIG_MAPPINGS: dict[str, dict[str, str]] = {
         "time": "weibo_chaohua_time",
         "push_channels": "weibo_chaohua_push_channels",
     },
+    "cookiecloud": {
+        "enabled": "cookiecloud_enabled",
+        "url": "cookiecloud_url",
+        "uuid": "cookiecloud_uuid",
+        "password": "cookiecloud_password",
+        "recovery_cooldown_seconds": "cookiecloud_recovery_cooldown_seconds",
+        "sub_unchanged_warning_days": "cookiecloud_sub_unchanged_warning_days",
+    },
     "rainyun": {
         "enable": "rainyun_enable",
         "time": "rainyun_time",
@@ -303,6 +311,8 @@ STRING_FIELDS = frozenset(
         "host",
         "user",
         "database",
+        "url",
+        "uuid",
     }
 )
 

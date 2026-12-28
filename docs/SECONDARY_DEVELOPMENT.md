@@ -97,7 +97,7 @@ Web「立即运行」使用 `original_run_func`，绕过当天跳过检查；业
 | iKuuu | `src/tasks/ikuuu_checkin.py`：`run_checkin_once()`、多账号、浏览器登录；域名入口为 `_extract_ikuuu_domain_with_retry()` |
 | Freenom | `src/tasks/freenom_checkin.py`：多账号续期任务 |
 | 天气 | `src/tasks/weather_push.py`：配置映射及消息构造 |
-| 微博 Cookie 刷新 | `src/tasks/weibo_cookie_refresh.py`：浏览器执行、字段冲突检查和配置写回 |
+| 微博 Cookie 刷新 | `src/tasks/weibo_cookie_refresh.py`：浏览器执行、字段冲突检查和配置写回；启用 CookieCloud 时优先走 `src/core/cookiecloud.py` 与 `src/tasks/weibo_cookie_sync.py` |
 
 示例中的平台流程会随网站变化，不在本文复制整段登录、签到或验证码实现。
 

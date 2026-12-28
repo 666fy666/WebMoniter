@@ -56,10 +56,20 @@ def test_browser_required_only_when_browser_tasks_enabled():
         rainyun_enable=False,
         weibo_cookie_refresh_enable=True,
     )
+    cookiecloud_refresh = SimpleNamespace(
+        checkin_enable=False,
+        rainyun_enable=False,
+        weibo_cookie_refresh_enable=True,
+        cookiecloud_enabled=True,
+        cookiecloud_url="http://127.0.0.1:8088",
+        cookiecloud_uuid="demo-uuid",
+        cookiecloud_password="demo-password",
+    )
 
     assert preflight._browser_required(disabled) == (False, [])
     assert preflight._browser_required(enabled) == (True, ["ikuuu_checkin"])
     assert preflight._browser_required(refresh_enabled) == (True, ["weibo_cookie_refresh"])
+    assert preflight._browser_required(cookiecloud_refresh) == (False, [])
 
 
 def test_localhost_proxy_bypass_preserves_existing_entries(monkeypatch):
