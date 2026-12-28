@@ -14,7 +14,10 @@ from src.core.weibo_cookie_state import (
     recovery_cooldown_remaining,
     sub_unchanged_for_days,
 )
+from src.core.weibo_http import WEIBO_SPA_CONFIG_URL
 from src.settings.config import AppConfig, load_config_from_yml
+from src.settings.config_writer import ConfigUpdateResult
+from src.tasks import weibo_cookie_refresh as refresh
 from src.tasks import weibo_cookie_sync as sync
 
 # 由 CryptoJS 4.2.0 AES.encrypt 生成的真实 Salted__ 测试向量。
@@ -246,3 +249,154 @@ def test_cookiecloud_ready_requires_complete_enabled_config() -> None:
         )
         is True
     )
+
+
+def test_merge_cookie_pairs_keeps_original_order_and_appends_new_fields() -> None:
+    merged = sync.merge_cookie_pairs(
+        "SUB=live; ALC=alc",
+        [("XSRF-TOKEN", "hydrated"), ("WBPSESS", "sess"), ("SUBP", "subp"), ("SUB", "live")],
+    )
+
+    assert merged == "SUB=live; ALC=alc; XSRF-TOKEN=hydrated; WBPSESS=sess; SUBP=subp"
+
+
+class _FakeCookie:
+    def __init__(self, name: str, value: str, domain: str = ".weibo.com") -> None:
+        self.name = name
+        self.value = value
+        self.domain = domain
+
+
+class _FakeHydrateResponse:
+    def __init__(self, cookies: list[_FakeCookie] | None = None) -> None:
+        self.status_code = 200
+        self.cookies = cookies or []
+
+
+def _cookiecloud_sync_config() -> AppConfig:
+    return AppConfig(
+        cookiecloud_enabled=True,
+        cookiecloud_url="http://127.0.0.1:8088",
+        cookiecloud_uuid="demo-uuid",
+        cookiecloud_password="demo-password",
+        weibo_enable=True,
+        weibo_cookie="SUB=old",
+        weibo_chaohua_enable=True,
+        weibo_chaohua_cookie="SUB=old; XSRF-TOKEN=old",
+    )
+
+
+def _install_hydrate_session(monkeypatch, cookies_by_url: dict[str, list[_FakeCookie]]) -> list[dict]:
+    calls: list[dict] = []
+
+    class FakeSession:
+        def __init__(self) -> None:
+            self.trust_env = True
+            self.cookies: list[_FakeCookie] = []
+
+        def get(self, url, **kwargs):
+            calls.append({"url": url, "trust_env": self.trust_env, **kwargs})
+            self.cookies = list(cookies_by_url.get(url, []))
+            return _FakeHydrateResponse(self.cookies)
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(sync.requests, "Session", FakeSession)
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_cookiecloud_hydrates_missing_xsrf_and_updates_weibo_and_chaohua(
+    monkeypatch,
+) -> None:
+    config = _cookiecloud_sync_config()
+    pulled = "SUB=live; ALC=alc"
+    hydrated_cookies = [
+        _FakeCookie("XSRF-TOKEN", "hydrated"),
+        _FakeCookie("WBPSESS", "sess"),
+        _FakeCookie("SUBP", "subp"),
+    ]
+    seen: dict = {}
+    hydrate_calls = _install_hydrate_session(
+        monkeypatch,
+        {WEIBO_SPA_CONFIG_URL: hydrated_cookies},
+    )
+
+    def fake_validate(cookie_string, requirements, validation_uid):
+        seen["validated_cookie"] = cookie_string
+        seen["requirements"] = requirements
+        seen["validation_uid"] = validation_uid
+        return None
+
+    async def fake_apply(path, updates):
+        seen["updates"] = updates
+        changed = tuple(".".join(update.path) for update in updates)
+        return ConfigUpdateResult(changed, changed, (), True)
+
+    monkeypatch.setattr(sync, "fetch_weibo_cookie_from_cookiecloud", lambda *args: pulled)
+    monkeypatch.setattr(sync, "get_config", lambda reload=False: config)
+    monkeypatch.setattr(sync, "apply_config_updates", fake_apply)
+    monkeypatch.setattr(refresh, "_validate_cookie_sync", fake_validate)
+
+    result = await sync.pull_and_apply_cookiecloud(config)
+
+    expected = "SUB=live; ALC=alc; XSRF-TOKEN=hydrated; WBPSESS=sess; SUBP=subp"
+    assert result.success is True
+    assert result.cookie_string == expected
+    assert [call["url"] for call in hydrate_calls] == [WEIBO_SPA_CONFIG_URL]
+    assert hydrate_calls[0]["headers"]["Cookie"] == pulled
+    assert seen["validated_cookie"] == expected
+    assert seen["requirements"] == refresh.CookieValidationRequirements(
+        validate_weibo=True,
+        validate_chaohua=True,
+    )
+    assert [update.path for update in seen["updates"]] == [
+        ("weibo", "cookie"),
+        ("weibo_chaohua", "cookie"),
+    ]
+    assert all(update.value == expected for update in seen["updates"])
+    assert result.changed_fields == ("weibo.cookie", "weibo_chaohua.cookie")
+
+
+@pytest.mark.asyncio
+async def test_cookiecloud_updates_weibo_when_xsrf_still_missing(monkeypatch, caplog) -> None:
+    config = _cookiecloud_sync_config()
+    pulled = "SUB=live; ALC=alc"
+    seen: dict = {}
+    hydrate_calls = _install_hydrate_session(monkeypatch, {})
+
+    def fake_validate(cookie_string, requirements, validation_uid):
+        seen["validated_cookie"] = cookie_string
+        seen["requirements"] = requirements
+        return None
+
+    async def fake_apply(path, updates):
+        seen["updates"] = updates
+        changed = tuple(".".join(update.path) for update in updates)
+        return ConfigUpdateResult(changed, changed, (), True)
+
+    monkeypatch.setattr(sync, "fetch_weibo_cookie_from_cookiecloud", lambda *args: pulled)
+    monkeypatch.setattr(sync, "get_config", lambda reload=False: config)
+    monkeypatch.setattr(sync, "apply_config_updates", fake_apply)
+    monkeypatch.setattr(refresh, "_validate_cookie_sync", fake_validate)
+
+    with caplog.at_level("WARNING"):
+        result = await sync.pull_and_apply_cookiecloud(config)
+
+    assert result.success is True
+    assert result.cookie_string == pulled
+    assert [call["url"] for call in hydrate_calls] == [
+        WEIBO_SPA_CONFIG_URL,
+        "https://weibo.com/",
+    ]
+    assert seen["validated_cookie"] == pulled
+    assert seen["requirements"] == refresh.CookieValidationRequirements(
+        validate_weibo=True,
+        validate_chaohua=False,
+    )
+    assert [update.path for update in seen["updates"]] == [("weibo", "cookie")]
+    assert seen["updates"][0].value == pulled
+    assert result.changed_fields == ("weibo.cookie",)
+    assert "跳过微博超话 Cookie 写回" in caplog.text
+    assert "XSRF-TOKEN" in caplog.text
