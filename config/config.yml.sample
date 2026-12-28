@@ -40,7 +40,8 @@ weibo_chaohua:
 # CookieCloud 自动同步微博 Cookie（默认关闭，不影响现有配置）
 # ==========================================================================
 # 自建 CookieCloud 服务后，在桌面浏览器安装 CookieCloud 扩展并同步 weibo.com Cookie。
-# 启用后：每日 Cookie 刷新任务会拉取并校验最新 Cookie；监控/超话发现登录失效时也会按冷却时间尝试恢复。
+# 启用后：每日 Cookie 刷新任务会拉取并校验最新 Cookie；若缺少 XSRF-TOKEN 会先向微博接口补齐。
+# 登录校验通过后写回 weibo.cookie；超话 Cookie 仅在含 XSRF-TOKEN 时更新。监控/超话发现登录失效时也会按冷却时间尝试恢复。
 # 请同时开启 weibo.cookie_refresh_enable，以便每天自动拉取。密码与 UUID 仅保存在 config.yml，请限制文件权限。
 cookiecloud:
   enabled: false  # 是否启用 CookieCloud 拉取；false 时完全保持原有刷新与告警行为

@@ -61,7 +61,7 @@ cookiecloud:
   sub_unchanged_warning_days: 6
 ```
 
-启用后，每日刷新任务会 `GET {url}/get/{uuid}`，按 CookieCloud 的 CryptoJS AES 格式解密，提取未过期的微博 Cookie，经现有微博接口校验通过后写回 `weibo.cookie`；若超话 Cookie 已配置且候选值含 `XSRF-TOKEN`，也会同步更新。微博监控或超话签到发现登录失效（例如接口返回 `ok=-100`）时，会按 `recovery_cooldown_seconds` 冷却尝试一次按需拉取，成功则重载配置并跳过本次失效告警。`cookiecloud.enabled` 默认为 `false`，未配置时行为与原来完全一致。日志不会输出明文 Cookie、`SUB`、密码或完整 UUID。
+启用后，每日刷新任务会 `GET {url}/get/{uuid}`，按 CookieCloud 的 CryptoJS AES 格式解密，提取未过期的微博 Cookie。若候选值含 `SUB` 但缺少 `XSRF-TOKEN`，会先携带该 Cookie 请求微博接口（`/ajax/getSpaConfig`，必要时再请求首页），并把响应中的 `Set-Cookie`（如 `XSRF-TOKEN`、`WBPSESS`、`SUBP`）合并进去。微博登录校验通过后写回 `weibo.cookie`；超话 Cookie 仅在候选值含 `XSRF-TOKEN` 且超话接口校验通过时同步更新。补齐后仍缺少 `XSRF-TOKEN` 时，会记录警告并跳过 `weibo_chaohua.cookie`，整次同步仍视为成功。微博监控或超话签到发现登录失效（例如接口返回 `ok=-100`）时，会按 `recovery_cooldown_seconds` 冷却尝试一次按需拉取，成功则重载配置并跳过本次失效告警。`cookiecloud.enabled` 默认为 `false`，未配置时行为与原来完全一致。日志不会输出明文 Cookie、`SUB`、密码或完整 UUID。
 
 ---
 
