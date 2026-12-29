@@ -280,20 +280,9 @@ class XhsMonitor(BaseMonitor):
 
         self.logger.debug("开始执行 %s", self.monitor_name)
 
-        semaphore = asyncio.Semaphore(self.xhs_config.concurrency)
-
-        async def process_with_semaphore(pid: str):
-            async with semaphore:
-                return await self.process_user(pid)
-
-        tasks = [process_with_semaphore(pid) for pid in self.xhs_config.profile_ids]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-
-        for i, result in enumerate(results):
-            if isinstance(result, Exception):
-                self.logger.error(f"处理用户 {self.xhs_config.profile_ids[i]} 时出错: {result}")
-        self.logger.debug("执行完成 %s", self.monitor_name)
-        return TaskResult.targets(results)
+        return await self.run_targets(
+            self.xhs_config.profile_ids, self.xhs_config.concurrency, self.process_user
+        )
 
     @property
     def monitor_name(self) -> str:

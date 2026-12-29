@@ -1,5 +1,6 @@
 """监控任务基类 - 提供可扩展的监控框架"""
 
+import asyncio
 import logging
 from abc import ABC, abstractmethod
 
@@ -7,6 +8,7 @@ import aiohttp
 from aiohttp import ClientSession
 
 from src.core.http import anonymous_session
+from src.jobs.task_outcome import TaskResult
 from src.push_channel.manager import UnifiedPushManager, build_push_manager
 from src.services.notifications import current_change, flush_standalone
 from src.settings.config import AppConfig
@@ -67,6 +69,27 @@ class BaseMonitor(ABC):
         )
         if self.push is None:
             self.logger.warning("未配置任何推送通道，推送功能将不可用")
+
+    async def run_targets(self, targets: list[str], concurrency: int, process) -> TaskResult:
+        """单轮目标去重。固定数量的协程消费迭代器，避免为大列表创建等量任务。"""
+        ids = list(dict.fromkeys(targets))
+        pending = iter(ids)
+        results = []
+
+        async def worker():
+            for target in pending:
+                try:
+                    results.append(await process(target))
+                except Exception as exc:
+                    self.logger.warning(
+                        "%s 处理目标 %s 失败 (%s)", self.monitor_name, target, type(exc).__name__
+                    )
+                    results.append(False)
+
+        async with asyncio.TaskGroup() as group:
+            for _ in range(min(concurrency, len(ids))):
+                group.create_task(worker())
+        return TaskResult.targets(results)
 
     async def read_targets(self, sql: str, key: str, targets) -> list[tuple]:
         """表和列来自平台常量，仅将目标作为绑定参数。"""

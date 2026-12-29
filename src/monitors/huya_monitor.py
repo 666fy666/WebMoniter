@@ -325,32 +325,9 @@ class HuyaMonitor(BaseMonitor):
             else:
                 self.logger.warning("%s 无房间ID，跳过本次执行", self.monitor_name)
                 return TASK_SKIPPED
-        try:
-            if not self.huya_config.rooms:
-                self.logger.warning("%s 没有配置房间ID，跳过本次执行", self.monitor_name)
-                return TASK_SKIPPED
-
-            # 创建信号量控制并发数
-            semaphore = asyncio.Semaphore(self.huya_config.concurrency)
-
-            async def process_with_semaphore(room_id: str):
-                """使用信号量包装的处理函数"""
-                async with semaphore:
-                    return await self.process_room(room_id)
-
-            tasks = [process_with_semaphore(room_id) for room_id in self.huya_config.rooms]
-            results = await asyncio.gather(*tasks, return_exceptions=True)
-
-            # 检查并记录异常
-            for i, result in enumerate(results):
-                if isinstance(result, Exception):
-                    self.logger.error(f"处理房间 {self.huya_config.rooms[i]} 时出错: {result}")
-        except Exception as e:
-            self.logger.error("%s 执行失败: %s", self.monitor_name, e)
-            raise
-        finally:
-            self.logger.debug("执行完成 %s", self.monitor_name)
-        return TaskResult.targets(results)
+        return await self.run_targets(
+            self.huya_config.rooms, self.huya_config.concurrency, self.process_room
+        )
 
     @property
     def monitor_name(self) -> str:

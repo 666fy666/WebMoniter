@@ -177,20 +177,9 @@ class DouyuMonitor(BaseMonitor):
 
         self.logger.debug("开始执行 %s", self.monitor_name)
 
-        semaphore = asyncio.Semaphore(self.douyu_config.concurrency)
-
-        async def process_with_semaphore(room_id: str):
-            async with semaphore:
-                return await self.process_room(room_id)
-
-        tasks = [process_with_semaphore(rid) for rid in self.douyu_config.rooms]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-
-        for i, result in enumerate(results):
-            if isinstance(result, Exception):
-                self.logger.error(f"处理房间 {self.douyu_config.rooms[i]} 时出错: {result}")
-        self.logger.debug("执行完成 %s", self.monitor_name)
-        return TaskResult.targets(results)
+        return await self.run_targets(
+            self.douyu_config.rooms, self.douyu_config.concurrency, self.process_room
+        )
 
     @property
     def monitor_name(self) -> str:

@@ -250,20 +250,9 @@ class DouyinMonitor(BaseMonitor):
 
         self.logger.debug("开始执行 %s", self.monitor_name)
 
-        semaphore = asyncio.Semaphore(self.douyin_config.concurrency)
-
-        async def process_with_semaphore(did: str):
-            async with semaphore:
-                return await self.process_room(did)
-
-        tasks = [process_with_semaphore(did) for did in self.douyin_config.douyin_ids]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-
-        for i, result in enumerate(results):
-            if isinstance(result, Exception):
-                self.logger.error(f"处理 {self.douyin_config.douyin_ids[i]} 时出错: {result}")
-        self.logger.debug("执行完成 %s", self.monitor_name)
-        return TaskResult.targets(results)
+        return await self.run_targets(
+            self.douyin_config.douyin_ids, self.douyin_config.concurrency, self.process_room
+        )
 
     @property
     def monitor_name(self) -> str:

@@ -53,3 +53,22 @@ async def test_bilibili_batches_and_falls_back_for_missing_uid(monkeypatch):
     result = await monitor.run()
     assert result.succeeded == 3
     assert [c.args[0] for c in monitor._live_batch.await_args_list] == [["1", "2", "3"], ["2"]]
+
+
+@pytest.mark.asyncio
+async def test_shared_target_runner_deduplicates_and_bounds_work():
+    import asyncio
+
+    monitor = DouyuMonitor(AppConfig())
+    running = peak = 0
+
+    async def process(uid):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0)
+        running -= 1
+        return True
+
+    result = await monitor.run_targets([str(i % 500) for i in range(1000)], 3, process)
+    assert result.succeeded == 500 and peak == 3

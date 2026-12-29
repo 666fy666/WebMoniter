@@ -279,7 +279,7 @@ async def test_monitor_verification_recovers_via_cookiecloud(
         fake_recover,
     )
     monkeypatch.setattr("src.core.cookiecloud.cookiecloud_ready", lambda config_arg: True)
-    monkeypatch.setattr("src.monitors.weibo_monitor.get_config", lambda reload=False: config)
+    monkeypatch.setattr("src.monitors.weibo.monitor.get_config", lambda reload=False: config)
     monkeypatch.setattr(monitor, "process_user", fake_process)
     monitor.db = SimpleNamespace()
 
@@ -306,7 +306,7 @@ async def test_monitor_manual_cookie_update_sends_recovery_once(
     async def fake_process(uid: str):
         processed.append(uid)
 
-    monkeypatch.setattr("src.monitors.weibo_monitor.get_config", lambda reload=False: new_config)
+    monkeypatch.setattr("src.monitors.weibo.monitor.get_config", lambda reload=False: new_config)
     monkeypatch.setattr(monitor, "process_user", fake_process)
     monitor.db = SimpleNamespace()
 
