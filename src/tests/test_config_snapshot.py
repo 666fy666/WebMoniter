@@ -27,6 +27,18 @@ def test_config_reuses_validated_snapshot_and_detects_older_file(tmp_path, monke
 
 @pytest.mark.parametrize("platform", "weibo huya douyin douyu bilibili xhs kuaishou".split())
 def test_invalid_monitor_limits(platform):
-    for key in ("concurrency", "monitor_interval_seconds"):
+    for key in ("concurrency", "monitor_interval_seconds", "request_timeout_seconds"):
         with pytest.raises(ValidationError):
             config.AppConfig(**{f"{platform}_{key}": 0})
+
+
+def test_watched_config_only_publishes_after_validation(monkeypatch):
+    original = config.AppConfig()
+    monkeypatch.setattr(config, "_config_cache", original)
+    monkeypatch.setattr(config, "_watching", True)
+    monkeypatch.setattr(config, "_config_fingerprint", None)
+    monkeypatch.setattr(config, "load_config_from_yml", lambda: {"queue_timeout_seconds": 0})
+    assert config.get_config() is original
+    with pytest.raises(ValidationError):
+        config.get_config(check_file=True)
+    assert config.get_config() is original

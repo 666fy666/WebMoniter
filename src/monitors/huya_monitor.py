@@ -55,7 +55,7 @@ class HuyaMonitor(BaseMonitor):
                     "User-Agent": HUYA_USER_AGENT,
                     "Cookie": HUYA_COOKIE,
                 },
-                timeout=ClientTimeout(total=10),
+                timeout=ClientTimeout(total=self.config.huya_request_timeout_seconds),
             )
             self._own_session = True
         else:

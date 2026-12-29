@@ -69,7 +69,7 @@ class DouyinMonitor(BaseMonitor):
                     "Accept": "application/json",
                     "Referer": "https://live.douyin.com/",
                 },
-                timeout=ClientTimeout(total=10),
+                timeout=ClientTimeout(total=self.config.douyin_request_timeout_seconds),
             )
             self._own_session = True
         else:

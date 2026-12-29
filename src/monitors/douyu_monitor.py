@@ -39,7 +39,7 @@ class DouyuMonitor(BaseMonitor):
             self.session = aiohttp.ClientSession(
                 trace_configs=[http_trace()],
                 headers={"User-Agent": DOUYU_USER_AGENT},
-                timeout=ClientTimeout(total=10),
+                timeout=ClientTimeout(total=self.config.douyu_request_timeout_seconds),
             )
             self._own_session = True
         else:

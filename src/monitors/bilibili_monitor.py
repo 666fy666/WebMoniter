@@ -49,7 +49,7 @@ class BilibiliMonitor(BaseMonitor):
                     "Accept": "application/json, text/plain, */*",
                     "Referer": "https://space.bilibili.com/",
                 },
-                timeout=ClientTimeout(total=15),
+                timeout=ClientTimeout(total=self.config.bilibili_request_timeout_seconds),
             )
             self._own_session = True
         else:

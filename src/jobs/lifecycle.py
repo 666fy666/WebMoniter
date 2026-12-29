@@ -195,9 +195,16 @@ async def _run_initial_pass(
             logger.error("%s 启动时首次执行失败: %s", desc.job_id, e, exc_info=True)
 
 
+def _set_timeouts(config: AppConfig) -> None:
+    service = get_execution_service()
+    service.job_timeout = config.job_timeout_seconds
+    service.queue_timeout = config.queue_timeout_seconds
+
+
 async def register_and_prime_jobs(scheduler: TaskScheduler, config: AppConfig) -> None:
     """发现模块、注册任务、暂停未启用监控，并对所有任务执行启动首轮。"""
     discover_and_import()
+    _set_timeouts(config)
     _add_interval_jobs(scheduler, config)
     _add_cron_jobs(scheduler, config)
     _pause_monitors_disabled_in_config(scheduler, config)
@@ -290,6 +297,7 @@ async def on_scheduler_config_changed(
         from src.storage.database import reconfigure_database
 
         await reconfigure_database(new_config)
+        _set_timeouts(new_config)
         await sync_config_to_db(old_config, new_config)
         updates: list[str] = []
         updates.extend(_apply_monitor_jobs_after_config_reload(scheduler, new_config))

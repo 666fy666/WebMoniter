@@ -53,7 +53,7 @@ async def main() -> None:
     )
     from src.jobs.scheduler import TaskScheduler
     from src.services.notifications import start_delivery, stop_delivery
-    from src.settings.config import AppConfig, get_config
+    from src.settings.config import AppConfig, get_config, use_published_config
     from src.settings.watcher import ConfigWatcher
     from src.storage.cookie_cache import get_cookie_cache
     from src.storage.database import close_shared_connection, reconfigure_database
@@ -121,6 +121,7 @@ async def main() -> None:
             on_config_changed=on_config_changed,
         )
         await config_watcher.start()
+        use_published_config(True)
         web_warmup_task = asyncio.create_task(warmup_web_resources(), name="web-resource-warmup")
         try:
             await scheduler.run_forever()
@@ -140,6 +141,7 @@ async def main() -> None:
         await _shutdown_step("Web服务器", shutdown_web_server(server, web_task), logger)
         await _shutdown_step("通知投递", stop_delivery(), logger)
         await _shutdown_step("HTTP 会话", close_http(), logger)
+        use_published_config(False)
         await _shutdown_step("数据库连接", close_shared_connection(), logger)
 
 

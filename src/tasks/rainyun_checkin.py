@@ -198,7 +198,7 @@ async def run_rainyun_checkin_once() -> bool:
                 "雨云签到：正在处理第 %d/%d 个账号 %s", idx, len(accounts), account.username
             )
             try:
-                async with asyncio.timeout(420):
+                async with asyncio.timeout(app_config.account_timeout_seconds):
                     ok, msg = await _run_single_account_with_retry(
                         account,
                         renew_threshold_days,

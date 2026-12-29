@@ -48,7 +48,10 @@ class BaseMonitor(ABC):
         """获取或创建HTTP会话"""
         if self.session is None:
             self.session = aiohttp.ClientSession(
-                trace_configs=[http_trace()], timeout=aiohttp.ClientTimeout(total=10)
+                trace_configs=[http_trace()],
+                timeout=aiohttp.ClientTimeout(
+                    total=getattr(self.config, f"{self.platform_name}_request_timeout_seconds", 10)
+                ),
             )
             self._own_session = True
         return self.session

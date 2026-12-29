@@ -1374,7 +1374,7 @@ async def run_checkin_once() -> bool:
 
             session.cookie_jar.clear()
             try:
-                async with asyncio.timeout(420):
+                async with asyncio.timeout(app_config.account_timeout_seconds):
                     login_error = "登录失败，无法获取已认证 Cookie，请检查浏览器、账号或站点状态。"
                     try:
                         cookie = await _login_and_get_cookie(session, cfg_one)

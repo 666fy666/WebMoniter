@@ -91,7 +91,7 @@ class KuaishouMonitor(BaseMonitor):
         async with aiohttp.ClientSession(
             trace_configs=[http_trace()],
             cookie_jar=aiohttp.DummyCookieJar(),
-            timeout=aiohttp.ClientTimeout(total=10),
+            timeout=aiohttp.ClientTimeout(total=self.config.kuaishou_request_timeout_seconds),
             headers={"User-Agent": _USER_AGENT},
         ) as session:
             for _ in range(5):

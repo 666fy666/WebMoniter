@@ -24,6 +24,9 @@ class MultiStringSpec:
 CONFIG_MAPPINGS: dict[str, dict[str, str]] = {
     "app": {
         "base_url": "base_url",
+        "queue_timeout_seconds": "queue_timeout_seconds",
+        "job_timeout_seconds": "job_timeout_seconds",
+        "account_timeout_seconds": "account_timeout_seconds",
     },
     "mysql": {
         "enabled": "mysql_enabled",
@@ -44,6 +47,7 @@ CONFIG_MAPPINGS: dict[str, dict[str, str]] = {
         "cookie_refresh_time": "weibo_cookie_refresh_time",
         "uids": "weibo_uids",
         "media_budget_mb": "weibo_media_budget_mb",
+        "request_timeout_seconds": "weibo_request_timeout_seconds",
         "concurrency": "weibo_concurrency",
         "monitor_interval_seconds": "weibo_monitor_interval_seconds",
         "push_channels": "weibo_push_channels",
@@ -51,6 +55,7 @@ CONFIG_MAPPINGS: dict[str, dict[str, str]] = {
     "huya": {
         "enable": "huya_enable",
         "rooms": "huya_rooms",
+        "request_timeout_seconds": "huya_request_timeout_seconds",
         "concurrency": "huya_concurrency",
         "monitor_interval_seconds": "huya_monitor_interval_seconds",
         "push_channels": "huya_push_channels",
@@ -61,6 +66,7 @@ CONFIG_MAPPINGS: dict[str, dict[str, str]] = {
         "payload": "bilibili_payload",
         "uids": "bilibili_uids",
         "skip_forward": "bilibili_skip_forward",
+        "request_timeout_seconds": "bilibili_request_timeout_seconds",
         "concurrency": "bilibili_concurrency",
         "monitor_interval_seconds": "bilibili_monitor_interval_seconds",
         "push_channels": "bilibili_push_channels",
@@ -68,6 +74,7 @@ CONFIG_MAPPINGS: dict[str, dict[str, str]] = {
     "douyin": {
         "enable": "douyin_enable",
         "douyin_ids": "douyin_douyin_ids",
+        "request_timeout_seconds": "douyin_request_timeout_seconds",
         "concurrency": "douyin_concurrency",
         "monitor_interval_seconds": "douyin_monitor_interval_seconds",
         "push_channels": "douyin_push_channels",
@@ -76,6 +83,7 @@ CONFIG_MAPPINGS: dict[str, dict[str, str]] = {
         "enable": "kuaishou_enable",
         "targets": "kuaishou_targets",
         "cookie": "kuaishou_cookie",
+        "request_timeout_seconds": "kuaishou_request_timeout_seconds",
         "concurrency": "kuaishou_concurrency",
         "monitor_interval_seconds": "kuaishou_monitor_interval_seconds",
         "push_channels": "kuaishou_push_channels",
@@ -83,6 +91,7 @@ CONFIG_MAPPINGS: dict[str, dict[str, str]] = {
     "douyu": {
         "enable": "douyu_enable",
         "rooms": "douyu_rooms",
+        "request_timeout_seconds": "douyu_request_timeout_seconds",
         "concurrency": "douyu_concurrency",
         "monitor_interval_seconds": "douyu_monitor_interval_seconds",
         "push_channels": "douyu_push_channels",
@@ -91,6 +100,7 @@ CONFIG_MAPPINGS: dict[str, dict[str, str]] = {
         "enable": "xhs_enable",
         "cookie": "xhs_cookie",
         "profile_ids": "xhs_profile_ids",
+        "request_timeout_seconds": "xhs_request_timeout_seconds",
         "concurrency": "xhs_concurrency",
         "monitor_interval_seconds": "xhs_monitor_interval_seconds",
         "push_channels": "xhs_push_channels",

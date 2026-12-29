@@ -78,7 +78,7 @@ class XhsMonitor(BaseMonitor):
                 trace_configs=[http_trace()],
                 headers=headers,
                 cookie_jar=aiohttp.DummyCookieJar(),
-                timeout=ClientTimeout(total=15),
+                timeout=ClientTimeout(total=self.config.xhs_request_timeout_seconds),
             )
             self._own_session = True
         else:

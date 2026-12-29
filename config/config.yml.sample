@@ -18,6 +18,7 @@ weibo:
   cookie: your_weibo_cookie  # 从浏览器开发者工具获取
   uids: uid1,uid2,uid3  # 逗号分隔的 UID 列表
   media_budget_mb: 1024  # 媒体目录达到预算后停止下载，保留已有图片
+  request_timeout_seconds: 10
   concurrency: 2  # 并发数，建议 2-5（避免触发限流）
   monitor_interval_seconds: 300  # 监控间隔（秒），默认 300（5 分钟）
   push_channels: []  # 推送通道名称列表（可多选），为空时使用全部已配置的通道，如 [企业微信应用, 钉钉机器人, 飞书机器人, WxPusher]
@@ -62,6 +63,7 @@ cookiecloud:
 huya:
   enable: true   # 是否启用虎牙监控
   rooms: room1,room2,room3  # 逗号分隔的房间号列表
+  request_timeout_seconds: 10
   concurrency: 5  # 并发数，建议 5-10
   monitor_interval_seconds: 65  # 监控间隔（秒），默认 65
   push_channels: []  # 推送通道名称列表（可多选），为空时使用全部已配置的通道
@@ -77,6 +79,7 @@ bilibili:
   payload: ""  # 可选，浏览器指纹 payload，用于自动获取 buvid3
   uids: uid1,uid2  # 逗号分隔的 UID 列表（动态和直播共用）
   skip_forward: true  # 是否跳过转发类型动态
+  request_timeout_seconds: 15
   concurrency: 2
   monitor_interval_seconds: 60
   push_channels: []
@@ -88,6 +91,7 @@ bilibili:
 douyin:
   enable: true   # 是否启用抖音直播监控
   douyin_ids: id1,id2  # 逗号分隔的抖音号列表（支持纯数字）
+  request_timeout_seconds: 10
   concurrency: 2
   monitor_interval_seconds: 30
   push_channels: []
@@ -99,6 +103,7 @@ kuaishou:
   enable: false  # 网页接口待部署环境实测；不确定的响应不会视为下播
   targets: ""  # 每行一个或逗号分隔：主播 ID、主页、直播间、App 分享短链
   cookie: ""  # 可选，推荐使用 WEBMONITER_KUAISHOU_COOKIE 环境变量（优先）
+  request_timeout_seconds: 10
   concurrency: 2
   monitor_interval_seconds: 60  # 最小 10 秒
   push_channels: []
@@ -110,6 +115,7 @@ kuaishou:
 douyu:
   enable: true   # 是否启用斗鱼直播监控
   rooms: room1,room2  # 逗号分隔的房间号列表
+  request_timeout_seconds: 10
   concurrency: 2
   monitor_interval_seconds: 300
   push_channels: []
@@ -122,6 +128,7 @@ xhs:
   enable: true   # 是否启用小红书动态监控
   cookie: ""  # 可选，配置后防 ban
   profile_ids: id1,id2  # 逗号分隔的 profile_id 列表
+  request_timeout_seconds: 15
   concurrency: 2
   monitor_interval_seconds: 300
   push_channels: []
@@ -501,6 +508,9 @@ quiet_hours:
   end: "08:00"  # 结束时间（24 小时制 HH:MM）
 
 app:
+  queue_timeout_seconds: 300
+  job_timeout_seconds: 900
+  account_timeout_seconds: 420  # 浏览器多账号签到
   # 对外访问的基础地址（用于构造图片等资源的完整URL，例如微博封面图）
   # 建议填写你实际访问 Web 管理界面的地址，例如：
   # - 本机调试: "http://localhost:8866"

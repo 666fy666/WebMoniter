@@ -48,7 +48,7 @@ class ConfigWatcher:
         if self.config_path.exists():
             fingerprint = self._fingerprint()
             try:
-                self._last_config = await asyncio.to_thread(get_config, False)
+                self._last_config = await asyncio.to_thread(get_config, False, True)
                 self._last_fingerprint = fingerprint
                 logger.debug("配置监控器已启动: %s", self.config_path)
             except Exception as e:
@@ -91,7 +91,7 @@ class ConfigWatcher:
                 fingerprint = self._fingerprint()
                 if fingerprint != self._last_fingerprint or self._retry_pending:
                     try:
-                        new_config = await asyncio.to_thread(get_config, False)
+                        new_config = await asyncio.to_thread(get_config, False, True)
                         if self._retry_pending or self._config_changed(
                             self._last_config, new_config
                         ):

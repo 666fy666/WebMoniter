@@ -25,7 +25,7 @@ class WeiboClient:
                     "Cookie": self.weibo_config.cookie,
                     "X-Requested-With": "XMLHttpRequest",
                 },
-                timeout=ClientTimeout(total=10),
+                timeout=ClientTimeout(total=self.config.weibo_request_timeout_seconds),
                 connector=create_certifi_connector(),
                 cookie_jar=aiohttp.DummyCookieJar(),
             )

@@ -82,6 +82,9 @@ class AppConfig(BaseModel):
 
     # 基础访问地址，用于构造对外可访问的 HTTP 链接（例如微博封面图 URL）
     base_url: str = ""
+    queue_timeout_seconds: int = Field(default=300, ge=1, le=86400)
+    job_timeout_seconds: int = Field(default=900, ge=1, le=86400)
+    account_timeout_seconds: int = Field(default=420, ge=1, le=86400)
 
     # MySQL 主库；配置不完整或不可用时自动使用本地 SQLite
     mysql_enabled: bool = False
@@ -126,7 +129,10 @@ class AppConfig(BaseModel):
     cookiecloud_sub_unchanged_warning_days: int = Field(default=6, ge=1, le=30)
     weibo_uids: str = ""  # 逗号分隔的UID列表
     weibo_media_budget_mb: int = Field(default=1024, ge=1, le=102400)
-    weibo_concurrency: int = Field(default=3, ge=1, le=10)  # 微博监控并发数，建议2-5（避免触发限流）
+    weibo_request_timeout_seconds: int = Field(default=10, ge=1, le=180)
+    weibo_concurrency: int = Field(
+        default=3, ge=1, le=10
+    )  # 微博监控并发数，建议2-5（避免触发限流）
     weibo_push_channels: list[str] = Field(
         default_factory=list
     )  # 推送通道名称列表，为空时使用全部通道
@@ -134,6 +140,7 @@ class AppConfig(BaseModel):
     # 虎牙
     huya_enable: bool = True  # 是否启用虎牙监控
     huya_rooms: str = ""  # 逗号分隔的房间号列表
+    huya_request_timeout_seconds: int = Field(default=10, ge=1, le=180)
     huya_concurrency: int = Field(default=7, ge=1, le=10)  # 虎牙监控并发数，建议5-10（相对宽松）
     huya_push_channels: list[str] = Field(
         default_factory=list
@@ -145,12 +152,14 @@ class AppConfig(BaseModel):
     bilibili_payload: str = ""
     bilibili_uids: str = ""
     bilibili_skip_forward: bool = True
+    bilibili_request_timeout_seconds: int = Field(default=15, ge=1, le=180)
     bilibili_concurrency: int = Field(default=2, ge=1, le=10)
     bilibili_push_channels: list[str] = Field(default_factory=list)
 
     # 抖音
     douyin_enable: bool = True  # 是否启用抖音直播监控
     douyin_douyin_ids: str = ""
+    douyin_request_timeout_seconds: int = Field(default=10, ge=1, le=180)
     douyin_concurrency: int = Field(default=2, ge=1, le=10)
     douyin_push_channels: list[str] = Field(default_factory=list)
 
@@ -158,6 +167,7 @@ class AppConfig(BaseModel):
     kuaishou_enable: bool = False
     kuaishou_targets: str = ""
     kuaishou_cookie: str = ""
+    kuaishou_request_timeout_seconds: int = Field(default=10, ge=1, le=180)
     kuaishou_concurrency: int = Field(default=2, ge=1, le=10)
     kuaishou_monitor_interval_seconds: int = Field(default=60, ge=10, le=86400)
     kuaishou_push_channels: list[str] = Field(default_factory=list)
@@ -165,6 +175,7 @@ class AppConfig(BaseModel):
     # 斗鱼
     douyu_enable: bool = True  # 是否启用斗鱼直播监控
     douyu_rooms: str = ""
+    douyu_request_timeout_seconds: int = Field(default=10, ge=1, le=180)
     douyu_concurrency: int = Field(default=2, ge=1, le=10)
     douyu_push_channels: list[str] = Field(default_factory=list)
 
@@ -172,6 +183,7 @@ class AppConfig(BaseModel):
     xhs_enable: bool = True  # 是否启用小红书动态监控
     xhs_cookie: str = ""
     xhs_profile_ids: str = ""
+    xhs_request_timeout_seconds: int = Field(default=15, ge=1, le=180)
     xhs_concurrency: int = Field(default=2, ge=1, le=10)
     xhs_push_channels: list[str] = Field(default_factory=list)
 
@@ -413,12 +425,24 @@ class AppConfig(BaseModel):
     ssq_500w_push_channels: list[str] = Field(default_factory=list)
 
     # 监控任务间隔配置
-    huya_monitor_interval_seconds: int = Field(default=65, ge=1, le=86400)  # 虎牙监控间隔（秒），默认65秒
-    weibo_monitor_interval_seconds: int = Field(default=300, ge=1, le=86400)  # 微博监控间隔（秒），默认300秒（5分钟）
-    bilibili_monitor_interval_seconds: int = Field(default=60, ge=1, le=86400)  # 哔哩哔哩监控间隔（秒），默认60秒
-    douyin_monitor_interval_seconds: int = Field(default=30, ge=1, le=86400)  # 抖音监控间隔（秒），默认30秒
-    douyu_monitor_interval_seconds: int = Field(default=300, ge=1, le=86400)  # 斗鱼监控间隔（秒），默认300秒
-    xhs_monitor_interval_seconds: int = Field(default=300, ge=1, le=86400)  # 小红书监控间隔（秒），默认300秒
+    huya_monitor_interval_seconds: int = Field(
+        default=65, ge=1, le=86400
+    )  # 虎牙监控间隔（秒），默认65秒
+    weibo_monitor_interval_seconds: int = Field(
+        default=300, ge=1, le=86400
+    )  # 微博监控间隔（秒），默认300秒（5分钟）
+    bilibili_monitor_interval_seconds: int = Field(
+        default=60, ge=1, le=86400
+    )  # 哔哩哔哩监控间隔（秒），默认60秒
+    douyin_monitor_interval_seconds: int = Field(
+        default=30, ge=1, le=86400
+    )  # 抖音监控间隔（秒），默认30秒
+    douyu_monitor_interval_seconds: int = Field(
+        default=300, ge=1, le=86400
+    )  # 斗鱼监控间隔（秒），默认300秒
+    xhs_monitor_interval_seconds: int = Field(
+        default=300, ge=1, le=86400
+    )  # 小红书监控间隔（秒），默认300秒
 
     # 日志清理任务配置
     log_cleanup_enable: bool = True  # 是否启用日志清理任务
@@ -682,6 +706,7 @@ def load_config_from_yml(yml_path: str = str(CONFIG_YAML_FILE)) -> dict:
 _config_cache: AppConfig | None = None
 _config_fingerprint: tuple[int, ...] | None = None
 _config_lock = threading.RLock()
+_watching = False
 
 
 @contextmanager
@@ -699,7 +724,12 @@ def file_fingerprint(path: Path) -> tuple[int, ...]:
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
-def get_config(reload: bool = False) -> AppConfig:
+def use_published_config(enabled: bool) -> None:
+    global _watching
+    _watching = enabled
+
+
+def get_config(reload: bool = False, check_file: bool = False) -> AppConfig:
     """
     从config.yml文件获取配置
 
@@ -711,6 +741,8 @@ def get_config(reload: bool = False) -> AppConfig:
         AppConfig实例
     """
     global _config_cache, _config_fingerprint
+    if _watching and not reload and not check_file and _config_cache is not None:
+        return _config_cache
     with _config_lock:
         # 青龙面板兼容：当通过 python -m src.ql 运行时，从环境变量加载配置
         if os.environ.get("WEBMONITER_QL_CRON"):
