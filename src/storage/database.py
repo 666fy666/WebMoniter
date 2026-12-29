@@ -4,7 +4,9 @@ import asyncio
 import json
 import logging
 import re
-from contextlib import asynccontextmanager
+import time
+import uuid
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
@@ -20,9 +22,9 @@ from src.storage.mysql_backend import (
     MySQLSettings,
     close_mysql_pool,
     create_mysql_pool,
-    fetch_mysql_tables,
     initialize_mysql_schema,
     is_mysql_connection_error,
+    mysql_batches,
     mysql_query,
     mysql_tables_empty,
     mysql_update,
@@ -86,6 +88,35 @@ async def _open_sqlite_connection(db_path: Path) -> aiosqlite.Connection:
         await conn.close()
         raise
     return conn
+
+
+_write_version = 0
+_readers = 0
+_readers_idle = asyncio.Event()
+
+
+@asynccontextmanager
+async def _read_lease():
+    global _readers
+    async with _database_operation_lock:
+        pool = _mysql_pool if _active_backend == "mysql" else None
+        if pool is not None:
+            _readers += 1
+            _readers_idle.clear()
+    try:
+        yield pool
+    finally:
+        # 释放租约不需要操作锁，切换后端时可持锁等待旧读者退出。
+        if pool is not None:
+            _readers -= 1
+            if not _readers:
+                _readers_idle.set()
+
+
+async def _retire_pool(pool):
+    if _readers:
+        await _readers_idle.wait()
+    await close_mysql_pool(pool)
 
 
 class AsyncDatabase:
@@ -418,29 +449,32 @@ class AsyncDatabase:
         sqlite_sql = self._convert_sql(sql)
         await self._ensure_connection()
         await _ensure_hybrid_runtime()
-        try:
-            async with _database_operation_lock:
-                if _active_backend == "mysql" and _mysql_pool is not None:
+        while True:
+            async with _read_lease() as pool:
+                if pool is not None:
                     try:
-                        return await mysql_query(_mysql_pool, sql, params)
+                        return await mysql_query(pool, sql, params)
                     except Exception as exc:
                         if not is_mysql_connection_error(exc):
                             raise
-                        await _activate_sqlite_fallback_locked("MySQL 连接中断，已回退 SQLite")
+            async with _database_operation_lock:
+                if pool is not _mysql_pool:
+                    continue
+                if pool is not None:
+                    await _activate_sqlite_fallback_locked("MySQL 连接中断，已回退 SQLite")
                 return await _sqlite_query(self._conn, sqlite_sql, params)
-        except Exception as e:
-            _logger.error("数据库查询失败: %s\nSQL: %s", e, sqlite_sql)
-            raise
 
     async def execute_update(
         self, sql: str, params: dict | None = None, *, notifications: tuple = ()
     ) -> bool:
         """写入权威后端并维护 SQLite 镜像。"""
+        global _write_version
         sqlite_sql = self._convert_sql(sql)
         await self._ensure_connection()
         await _ensure_hybrid_runtime()
         try:
             async with _database_operation_lock:
+                _write_version += 1
                 if _active_backend == "mysql" and _mysql_pool is not None:
                     try:
                         await mysql_update(_mysql_pool, sql, params, notifications)
@@ -648,22 +682,44 @@ async def _fetch_sqlite_tables(
     return tables
 
 
-async def _replace_sqlite_tables(
-    conn: aiosqlite.Connection,
-    tables: dict[str, list[dict[str, Any]]],
-) -> None:
+@asynccontextmanager
+async def _stage_mysql(pool):
+    path = DB_PATH.with_name(f".mirror-{uuid.uuid4().hex}.db")
+    try:
+        async with aiosqlite.connect(path) as stage:
+            await stage.execute("PRAGMA journal_mode=OFF")
+            await AsyncDatabase()._init_tables(stage)
+            async with aclosing(mysql_batches(pool)) as batches:
+                async for spec, rows in batches:
+                    cols = ",".join(spec.columns)
+                    marks = ",".join("?" for _ in spec.columns)
+                    await stage.executemany(
+                        f"INSERT INTO {spec.name}({cols}) VALUES ({marks})", rows
+                    )
+            await stage.commit()
+        yield path
+    finally:
+        path.unlink(missing_ok=True)
+
+
+async def _replace_sqlite_tables(conn: aiosqlite.Connection, path: Path) -> None:
+    """在一个事务内应用新增、变化和删除。相同的行不触发 WAL 写入。"""
+    await conn.execute("ATTACH DATABASE ? AS incoming", (str(path),))
     try:
         await conn.execute("BEGIN IMMEDIATE")
         for spec in TABLE_SPECS.values():
-            await conn.execute(f'DELETE FROM "{spec.name}"')
-            rows = tables.get(spec.name, [])
-            if not rows:
-                continue
-            quoted_columns = ", ".join(f'"{column}"' for column in spec.columns)
-            placeholders = ", ".join(f":{column}" for column in spec.columns)
-            await conn.executemany(
-                f'INSERT INTO "{spec.name}" ({quoted_columns}) VALUES ({placeholders})',
-                [{column: row.get(column) for column in spec.columns} for row in rows],
+            table = spec.name
+            pk = spec.primary_key
+            columns = ",".join(spec.columns)
+            await conn.execute(
+                f"DELETE FROM main.{table} WHERE {pk} NOT IN (SELECT {pk} FROM incoming.{table})"
+            )
+            changes = " OR ".join(f"old.{col} IS NOT new.{col}" for col in spec.columns)
+            projection = ",".join(f"new.{col}" for col in spec.columns)
+            await conn.execute(
+                f"INSERT OR REPLACE INTO main.{table}({columns}) "
+                f"SELECT {projection} FROM incoming.{table} new LEFT JOIN main.{table} old "
+                f"ON old.{pk}=new.{pk} WHERE {changes}"
             )
         await conn.commit()
         _set_sqlite_health(True)
@@ -671,6 +727,8 @@ async def _replace_sqlite_tables(
         await conn.rollback()
         _set_sqlite_health(False)
         raise
+    finally:
+        await conn.execute("DETACH DATABASE incoming")
 
 
 async def _load_outbox(conn: aiosqlite.Connection, after_id: int = 0) -> list[dict[str, Any]]:
@@ -727,7 +785,8 @@ async def _synchronize_connected_mysql_locked(pool) -> None:
 
             last_id = await replay_mysql_events(pool, batches())
             await _clear_outbox(conn, through_id=last_id)
-        await _replace_sqlite_tables(conn, await fetch_mysql_tables(pool))
+        async with _stage_mysql(pool) as path:
+            await _replace_sqlite_tables(conn, path)
 
     _mirror_degraded = False
     _last_sync_at = datetime.now().isoformat(timespec="seconds")
@@ -743,7 +802,7 @@ async def _activate_sqlite_fallback_locked(message: str) -> None:
     _sync_state = "fallback"
     _mysql_reachable = False
     _status_message = message
-    await close_mysql_pool(pool)
+    await _retire_pool(pool)
     _start_maintenance_task()
 
 
@@ -763,7 +822,7 @@ def _start_maintenance_task() -> None:
 
 
 async def _maintenance_loop() -> None:
-    calibration_ticks = 0
+    last_check = time.monotonic()
     while not _maintenance_stop.is_set():
         try:
             await asyncio.wait_for(_maintenance_stop.wait(), timeout=30)
@@ -778,35 +837,52 @@ async def _maintenance_loop() -> None:
                 from src.settings.config import get_config
 
                 await reconfigure_database(get_config(), force=True)
-                calibration_ticks = 0
+                last_check = time.monotonic()
                 continue
-            calibration_ticks += 1
-            if calibration_ticks >= 2:
-                await calibrate_sqlite_mirror()
-                calibration_ticks = 0
+            if (
+                _mirror_degraded
+                or time.monotonic() - last_check >= _mysql_settings.calibration_seconds
+            ):
+                if await calibrate_sqlite_mirror():
+                    last_check = time.monotonic()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             _logger.warning("数据库后台维护失败: %s", type(exc).__name__)
 
 
-async def calibrate_sqlite_mirror() -> None:
+async def calibrate_sqlite_mirror() -> bool:
     global _last_sync_at, _sync_state, _status_message, _mirror_degraded
-    async with _database_operation_lock:
-        if _active_backend != "mysql" or _mysql_pool is None or _shared_connection is None:
-            return
-        try:
-            tables = await fetch_mysql_tables(_mysql_pool)
-            await _replace_sqlite_tables(_shared_connection, tables)
-            _last_sync_at = datetime.now().isoformat(timespec="seconds")
-            _mirror_degraded = False
-            _sync_state = "in_sync"
-            _status_message = "MySQL 主库与 SQLite 镜像已同步"
-        except Exception as exc:
-            if is_mysql_connection_error(exc):
-                await _activate_sqlite_fallback_locked("MySQL 校准时断连，已回退 SQLite")
-            else:
-                _mark_mirror_degraded(exc)
+    # 先释放读租约，再竞争提交锁，避免与热切换互等。
+    pool = None
+    version = _write_version
+    try:
+        async with AsyncExitStack() as stack:
+            async with _read_lease() as pool:
+                if pool is None:
+                    return False
+                path = await stack.enter_async_context(_stage_mysql(pool))
+            async with _database_operation_lock:
+                if (
+                    pool is not _mysql_pool
+                    or _shared_connection is None
+                    or version != _write_version
+                ):
+                    return False
+                await _replace_sqlite_tables(_shared_connection, path)
+                _last_sync_at = datetime.now().isoformat(timespec="seconds")
+                _mirror_degraded = False
+                _sync_state = "in_sync"
+                _status_message = "MySQL 主库与 SQLite 镜像已同步"
+                return True
+    except Exception as exc:
+        async with _database_operation_lock:
+            if pool is _mysql_pool and pool is not None:
+                if is_mysql_connection_error(exc):
+                    await _activate_sqlite_fallback_locked("MySQL 校准时断连，已回退 SQLite")
+                else:
+                    _mark_mirror_degraded(exc)
+        return False
 
 
 async def reconfigure_database(config=None, *, force: bool = False) -> dict[str, Any]:
@@ -837,13 +913,11 @@ async def reconfigure_database(config=None, *, force: bool = False) -> dict[str,
             if old_pool is not None:
                 if _active_backend == "mysql" and _shared_connection is not None:
                     try:
-                        await _replace_sqlite_tables(
-                            _shared_connection,
-                            await fetch_mysql_tables(old_pool),
-                        )
+                        async with _stage_mysql(old_pool) as path:
+                            await _replace_sqlite_tables(_shared_connection, path)
                     except Exception as exc:
                         _logger.warning("切换前校准 SQLite 失败: %s", type(exc).__name__)
-                await close_mysql_pool(old_pool)
+                await _retire_pool(old_pool)
 
             _mysql_settings = settings
             _active_backend = "sqlite"
@@ -986,9 +1060,10 @@ async def close_shared_connection():
         except asyncio.CancelledError:
             pass
 
-    pool = _mysql_pool
-    _mysql_pool = None
-    await close_mysql_pool(pool)
+    async with _database_operation_lock:
+        pool = _mysql_pool
+        _mysql_pool = None
+        await _retire_pool(pool)
     _mysql_settings = None
     _active_backend = "sqlite"
     _mysql_reachable = False

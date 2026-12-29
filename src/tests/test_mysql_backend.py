@@ -103,7 +103,10 @@ async def test_cancelled_sqlite_transaction_rolls_back_before_connection_reuse(
         sql = "INSERT INTO douyu (room, name) VALUES (:room, :name)"
         params = {"room": "new", "name": "cancelled"}
         if operation == "mirror":
-            write = db_module._replace_sqlite_tables(conn, {})
+            stage = tmp_path / "empty.db"
+            async with aiosqlite.connect(stage) as empty:
+                await db_module.AsyncDatabase()._init_tables(empty)
+            write = db_module._replace_sqlite_tables(conn, stage)
             monkeypatch.setattr(db_module, "_sqlite_healthy", True)
         elif operation == "outbox":
             write = db_module._sqlite_update_with_outbox(conn, sql, params)
@@ -394,3 +397,69 @@ async def test_offline_change_journals_snapshot_and_deduplicated_delivery(tmp_pa
             "douyu",
             "notification_outbox",
         ]
+
+
+@pytest.mark.asyncio
+async def test_mirror_delta_detects_deletes_without_rewriting_unchanged(tmp_path):
+    stage = tmp_path / "stage.db"
+    async with aiosqlite.connect(stage) as incoming:
+        await db_module.AsyncDatabase()._init_tables(incoming)
+        await incoming.executemany(
+            "INSERT INTO douyu(room,name) VALUES(?,?)",
+            [("1", "same"), ("2", "changed"), ("4", "new")],
+        )
+        await incoming.commit()
+    async with aiosqlite.connect(tmp_path / "mirror.db") as conn:
+        await db_module.AsyncDatabase()._init_tables(conn)
+        await conn.executemany(
+            "INSERT INTO douyu(room,name) VALUES(?,?)",
+            [("1", "same"), ("2", "old"), ("3", "deleted")],
+        )
+        await conn.commit()
+        await db_module._replace_sqlite_tables(conn, stage)
+        assert await db_module._sqlite_query(conn, "SELECT room,name FROM douyu ORDER BY room") == [
+            ("1", "same"),
+            ("2", "changed"),
+            ("4", "new"),
+        ]
+        count = conn.total_changes
+        await db_module._replace_sqlite_tables(conn, stage)
+        assert conn.total_changes == count
+
+
+@pytest.mark.asyncio
+async def test_mysql_concurrent_reads_drain_before_pool_retirement(monkeypatch):
+    pool = object()
+    monkeypatch.setattr(db_module, "_mysql_pool", pool)
+    monkeypatch.setattr(db_module, "_active_backend", "mysql")
+    monkeypatch.setattr(db_module, "_database_operation_lock", asyncio.Lock())
+    monkeypatch.setattr(db_module, "_readers_idle", asyncio.Event())
+    closed = AsyncMock()
+    monkeypatch.setattr(db_module, "close_mysql_pool", closed)
+    async with db_module._read_lease() as one, db_module._read_lease() as two:
+        assert one is two is pool
+        retire = asyncio.create_task(db_module._retire_pool(pool))
+        await asyncio.sleep(0)
+        closed.assert_not_awaited()
+    await asyncio.wait_for(retire, 1)
+    closed.assert_awaited_once_with(pool)
+
+
+@pytest.mark.asyncio
+async def test_stale_mirror_cannot_overwrite_new_commit(tmp_path, monkeypatch):
+    monkeypatch.setattr(db_module, "_mysql_pool", object())
+    monkeypatch.setattr(db_module, "_active_backend", "mysql")
+    monkeypatch.setattr(db_module, "DB_PATH", tmp_path / "test.db")
+    monkeypatch.setattr(db_module, "_shared_connection", object())
+    monkeypatch.setattr(db_module, "_write_version", 1)
+
+    async def batches(pool):
+        db_module._write_version += 1
+        yield db_module.TABLE_SPECS["douyu"], []
+
+    monkeypatch.setattr(db_module, "mysql_batches", batches)
+    apply = AsyncMock()
+    monkeypatch.setattr(db_module, "_replace_sqlite_tables", apply)
+    assert not await db_module.calibrate_sqlite_mirror()
+    apply.assert_not_awaited()
+    assert not list(tmp_path.glob(".mirror*"))

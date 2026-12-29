@@ -218,6 +218,7 @@ class MySQLSettings:
     connect_timeout: int
     pool_min_size: int
     pool_max_size: int
+    calibration_seconds: int = 900
 
     @classmethod
     def from_config(cls, config: Any) -> MySQLSettings:
@@ -230,6 +231,7 @@ class MySQLSettings:
             database=str(getattr(config, "mysql_database", "") or "").strip(),
             connect_timeout=int(getattr(config, "mysql_connect_timeout", 5)),
             pool_min_size=int(getattr(config, "mysql_pool_min_size", 1)),
+            calibration_seconds=int(getattr(config, "mysql_calibration_seconds", 900)),
             pool_max_size=int(getattr(config, "mysql_pool_max_size", 5)),
         )
 
@@ -249,6 +251,7 @@ class MySQLSettings:
             self.connect_timeout,
             self.pool_min_size,
             self.pool_max_size,
+            self.calibration_seconds,
         )
 
 
@@ -424,18 +427,16 @@ def _quoted_columns(spec: TableSpec) -> str:
     return ", ".join(f"`{column}`" for column in spec.columns)
 
 
-async def fetch_mysql_tables(pool: aiomysql.Pool) -> dict[str, list[dict[str, Any]]]:
-    result: dict[str, list[dict[str, Any]]] = {}
+async def mysql_batches(pool: aiomysql.Pool) -> AsyncIterator[tuple[TableSpec, list[tuple]]]:
+    """服务端游标限制内存峰值，所有表来自同一个只读快照。"""
     async with _read_connection(pool) as conn:
-        async with conn.cursor() as cursor:
-            # 镜像各表使用同一个 InnoDB 快照，不依赖服务器的默认隔离级别。
+        async with conn.cursor(aiomysql.SSCursor) as cursor:
             await cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             await cursor.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
             for spec in TABLE_SPECS.values():
-                await cursor.execute(f"SELECT {_quoted_columns(spec)} FROM `{spec.name}`")
-                rows = await cursor.fetchall()
-                result[spec.name] = [dict(zip(spec.columns, row, strict=True)) for row in rows]
-    return result
+                await cursor.execute(f"SELECT {_quoted_columns(spec)} FROM {spec.name}")
+                while rows := await cursor.fetchmany(SYNC_BATCH_SIZE):
+                    yield spec, rows
 
 
 async def mysql_tables_empty(pool: aiomysql.Pool) -> bool:

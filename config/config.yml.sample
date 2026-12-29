@@ -524,6 +524,7 @@ mysql:
   database: "webmoniter"
   connect_timeout: 5
   pool_min_size: 1
+  calibration_seconds: 900  # 外部修改的全量核对间隔，本进程写入即时增量镜像
   pool_max_size: 5
 
 # ==========================================================================

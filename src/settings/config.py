@@ -91,6 +91,7 @@ class AppConfig(BaseModel):
     mysql_password: str = ""
     mysql_database: str = ""
     mysql_connect_timeout: int = Field(default=5, ge=1, le=60)
+    mysql_calibration_seconds: int = Field(default=900, ge=30, le=86400)
     mysql_pool_min_size: int = Field(default=1, ge=1, le=100)
     mysql_pool_max_size: int = Field(default=5, ge=1, le=100)
 

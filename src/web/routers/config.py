@@ -214,6 +214,7 @@ async def test_database_connection_api(request: Request):
             "connect_timeout": "mysql_connect_timeout",
             "pool_min_size": "mysql_pool_min_size",
             "pool_max_size": "mysql_pool_max_size",
+            "calibration_seconds": "mysql_calibration_seconds",
         }
         for source, target in field_map.items():
             if source in mysql:
