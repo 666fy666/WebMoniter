@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>小红书 / 微博 Cookie 同步</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="wrap">
+    <header class="head">
+      <h1>小红书 / 微博 Cookie 同步</h1>
+      <p class="sub">本地扩展 · 只同步登录态，不显示 Cookie 值</p>
+    </header>
+
+    <section class="site" data-site="xhs" aria-live="polite">
+      <div class="site-head">
+        <strong>小红书</strong>
+        <span id="xhs-dot" class="dot neutral"></span>
+      </div>
+      <div class="line"><strong id="xhs-state">读取状态中…</strong></div>
+      <p id="xhs-message" class="message"></p>
+      <dl class="meta">
+        <div><dt>触发方式</dt><dd id="xhs-source">—</dd></div>
+        <div><dt>上次尝试</dt><dd id="xhs-attempt">—</dd></div>
+        <div><dt>上次成功</dt><dd id="xhs-success">—</dd></div>
+      </dl>
+      <button id="xhs-syncBtn" class="site-btn" type="button">立即同步小红书</button>
+    </section>
+
+    <section class="site" data-site="weibo" aria-live="polite">
+      <div class="site-head">
+        <strong>微博</strong>
+        <span id="weibo-dot" class="dot neutral"></span>
+      </div>
+      <div class="line"><strong id="weibo-state">读取状态中…</strong></div>
+      <p id="weibo-message" class="message"></p>
+      <dl class="meta">
+        <div><dt>触发方式</dt><dd id="weibo-source">—</dd></div>
+        <div><dt>上次尝试</dt><dd id="weibo-attempt">—</dd></div>
+        <div><dt>上次成功</dt><dd id="weibo-success">—</dd></div>
+      </dl>
+      <button id="weibo-syncBtn" class="site-btn" type="button">立即同步微博</button>
+    </section>
+
+    <p class="hint">Cookie 变化后自动防抖同步，另有每 5 分钟定时同步；失败保留旧 Cookie，由下一轮重试。</p>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

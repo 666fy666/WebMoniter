@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import logging
 from datetime import datetime
 
@@ -83,15 +84,15 @@ class XhsMonitor(BaseMonitor):
         return self.session
 
     async def load_old_info(self):
+        sql = "SELECT profile_id, user_name, latest_note_title, note_id FROM xhs"
         try:
-            sql = "SELECT profile_id, user_name, latest_note_title, note_id FROM xhs"
             results = await self.db.execute_query(sql)
-            self.old_data_dict = {row[0]: row for row in results}
-            self._is_first_time = len(self.old_data_dict) == 0
         except Exception as e:
-            self.logger.error(f"加载旧数据失败: {e}")
-            self.old_data_dict = {}
-            self._is_first_time = True
+            # 读库失败不能被当作 0 条/首次运行，否则会跳过对比或误写空数据；本轮放弃，下一轮重试。
+            self.logger.error(f"加载旧数据失败，本轮跳过，下一轮重试: {e}")
+            raise
+        self.old_data_dict = {row[0]: row for row in results}
+        self._is_first_time = len(self.old_data_dict) == 0
 
     async def get_info(self, profile_id: str) -> dict:
         """获取用户最新动态"""
@@ -107,6 +108,8 @@ class XhsMonitor(BaseMonitor):
             raise ValueError(f"无法解析小红书用户 {profile_id} 页面")
 
         raw = raw.replace("undefined", "null")
+        # 小红书新版初始状态中夹带 JS 表达式（例如 new Set([])），转换为 JSON 数组
+        raw = re.sub(r"new Set\(\[(.*?)\]\)", r"[\1]", raw, flags=re.S)
         try:
             result = json.loads(raw)
         except json.JSONDecodeError:
@@ -118,7 +121,9 @@ class XhsMonitor(BaseMonitor):
 
         user_page = user_data.get("userPageData", {}) or {}
         basic_info = user_page.get("basicInfo", {}) or {}
-        user_name = basic_info.get("nickname", "未知")
+        user_name = (basic_info.get("nickname") or "").strip()
+        if not user_name:
+            raise ValueError(f"小红书 {profile_id} 未登录或 Cookie 已失效")
 
         notes_data = user_data.get("notes", {})
         if isinstance(notes_data, dict):
@@ -172,20 +177,24 @@ class XhsMonitor(BaseMonitor):
         }
 
     def check_info(self, data: dict, old_info: tuple) -> bool:
-        """是否有新动态（优先比较 note_id）"""
+        """是否有新动态（优先比较 note_id；空 note_id 不视为新动态）"""
         new_id = (data.get("note_id") or "").strip()
+        if not new_id:
+            return False
         old_id = (old_info[3] or "").strip() if len(old_info) > 3 else ""
-        if new_id and old_id:
-            return new_id != old_id
-        old_title = (old_info[2] or "").strip() if len(old_info) > 2 else ""
-        new_title = (data.get("latest_note_title") or "").strip()
-        return new_title != old_title
+        return new_id != old_id
 
     async def process_user(self, profile_id: str):
         try:
             new_data = await self.get_info(profile_id)
         except Exception as e:
             self.logger.error(f"获取小红书用户 {profile_id} 数据失败: {e}")
+            return
+
+        if not (new_data.get("note_id") or "").strip():
+            self.logger.warning(
+                f"{new_data.get('user_name') or profile_id} 未获取到笔记（Cookie 可能已失效），保留旧记录"
+            )
             return
 
         if profile_id in self.old_data_dict:
