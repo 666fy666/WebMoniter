@@ -1,0 +1,57 @@
+name: Cleanup Old Releases
+
+on:
+  workflow_dispatch:
+    inputs:
+      keep_version:
+        type: string
+        required: true
+        default: 'v2.5.6'
+        description: 'Version tag to keep, e.g. v2.5.6'
+      clean_github:
+        type: boolean
+        required: false
+        default: true
+        description: 'Delete old GitHub Releases and git tags'
+      clean_docker_hub:
+        type: boolean
+        required: false
+        default: true
+        description: 'Delete old Docker Hub version tags'
+      dry_run:
+        type: boolean
+        required: false
+        default: false
+        description: 'Preview what would be deleted without deleting'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cleanup-old-releases
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Clean old releases, git tags, and Docker Hub tags
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          KEEP_VERSION: ${{ inputs.keep_version }}
+          CLEAN_GITHUB: ${{ inputs.clean_github }}
+          CLEAN_DOCKER_HUB: ${{ inputs.clean_docker_hub }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
+          DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
+        run: python scripts/cleanup_old_releases.py
