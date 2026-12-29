@@ -10,6 +10,7 @@ import pytest
 from src.core import cookiecloud
 from src.core.weibo_cookie_state import (
     hash_sub_cookie,
+    last_recovery_fingerprint,
     observe_sub_cookie,
     recovery_cooldown_remaining,
     sub_unchanged_for_days,
@@ -225,6 +226,11 @@ async def test_recovery_cooldown_and_unreachable(monkeypatch, tmp_path) -> None:
 
     monkeypatch.setattr(sync, "pull_and_apply_cookiecloud", fail_pull)
     monkeypatch.setattr(sync, "get_config", lambda reload=False: config)
+    monkeypatch.setattr(
+        sync,
+        "fetch_cookiecloud_remote_fingerprint",
+        lambda url, uuid: "fingerprint-old",
+    )
 
     first = await sync.try_recover_weibo_cookie_from_cookiecloud(config, reason="Cookie 失效")
     second = await sync.try_recover_weibo_cookie_from_cookiecloud(config, reason="Cookie 失效")
@@ -234,6 +240,7 @@ async def test_recovery_cooldown_and_unreachable(monkeypatch, tmp_path) -> None:
     assert second.skipped_cooldown is True
     assert calls["count"] == 1
     assert recovery_cooldown_remaining(1800) > 0
+    assert last_recovery_fingerprint() == "fingerprint-old"
 
 
 def test_cookiecloud_ready_requires_complete_enabled_config() -> None:
@@ -286,7 +293,9 @@ def _cookiecloud_sync_config() -> AppConfig:
     )
 
 
-def _install_hydrate_session(monkeypatch, cookies_by_url: dict[str, list[_FakeCookie]]) -> list[dict]:
+def _install_hydrate_session(
+    monkeypatch, cookies_by_url: dict[str, list[_FakeCookie]]
+) -> list[dict]:
     calls: list[dict] = []
 
     class FakeSession:
@@ -400,3 +409,63 @@ async def test_cookiecloud_updates_weibo_when_xsrf_still_missing(monkeypatch, ca
     assert result.changed_fields == ("weibo.cookie",)
     assert "跳过微博超话 Cookie 写回" in caplog.text
     assert "XSRF-TOKEN" in caplog.text
+
+
+def test_cookiecloud_remote_fingerprint_changes_with_payload_or_update_time() -> None:
+    first = cookiecloud.cookiecloud_remote_fingerprint(
+        {"encrypted": "cipher-a", "update_time": 100}
+    )
+    same = cookiecloud.cookiecloud_remote_fingerprint({"encrypted": "cipher-a", "update_time": 100})
+    changed_cipher = cookiecloud.cookiecloud_remote_fingerprint(
+        {"encrypted": "cipher-b", "update_time": 100}
+    )
+    changed_time = cookiecloud.cookiecloud_remote_fingerprint(
+        {"encrypted": "cipher-a", "update_time": 200}
+    )
+
+    assert first == same
+    assert first != changed_cipher
+    assert first != changed_time
+    assert "cipher-a" not in first
+
+
+@pytest.mark.asyncio
+async def test_recovery_cooldown_bypassed_when_remote_fingerprint_changes(
+    monkeypatch, tmp_path
+) -> None:
+    monkeypatch.setattr("src.core.weibo_cookie_state.get_data_dir", lambda: tmp_path)
+    config = AppConfig(
+        cookiecloud_enabled=True,
+        cookiecloud_url="http://127.0.0.1:8088",
+        cookiecloud_uuid="demo-uuid",
+        cookiecloud_password="demo-password",
+        cookiecloud_recovery_cooldown_seconds=1800,
+        weibo_cookie="SUB=old",
+    )
+    fingerprints = {"value": "fingerprint-old"}
+    calls = {"count": 0}
+
+    async def fake_pull(config_arg=None):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return sync.CookieCloudSyncResult(False, error="微博登录接口返回未登录状态")
+        return sync.CookieCloudSyncResult(True, cookie_string="SUB=new", wrote_file=True)
+
+    monkeypatch.setattr(sync, "pull_and_apply_cookiecloud", fake_pull)
+    monkeypatch.setattr(sync, "get_config", lambda reload=False: config)
+    monkeypatch.setattr(
+        sync,
+        "fetch_cookiecloud_remote_fingerprint",
+        lambda url, uuid: fingerprints["value"],
+    )
+
+    first = await sync.try_recover_weibo_cookie_from_cookiecloud(config, reason="Cookie 失效")
+    skipped = await sync.try_recover_weibo_cookie_from_cookiecloud(config, reason="Cookie 失效")
+    fingerprints["value"] = "fingerprint-new"
+    recovered = await sync.try_recover_weibo_cookie_from_cookiecloud(config, reason="Cookie 失效")
+
+    assert first.success is False
+    assert skipped.skipped_cooldown is True
+    assert recovered.success is True
+    assert calls["count"] == 2
+    assert last_recovery_fingerprint() == "fingerprint-new"

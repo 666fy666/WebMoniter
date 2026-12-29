@@ -70,6 +70,15 @@ class CookieCache:
         except Exception as e:
             logger.error("保存Cookie缓存失败: %s", e)
 
+    def _platform_expired(self, platform: str) -> bool:
+        """平台是否被显式标记为过期；缓存缺失时视为未过期。"""
+        if platform not in self._cache:
+            return False
+        platform_data = self._cache[platform]
+        if isinstance(platform_data, dict):
+            return platform_data.get("valid", True) is False
+        return platform_data is False
+
     def is_valid(self, platform: str) -> bool:
         """
         检查指定平台的Cookie是否有效
@@ -123,6 +132,21 @@ class CookieCache:
                     self._cache[platform]["notified"] = False
                 await asyncio.to_thread(self._save_cache)
                 logger.debug("已标记 %s Cookie为有效状态", platform)
+
+    async def mark_valid_if_expired(self, platform: str) -> bool:
+        """仅当平台当前为过期状态时标记为有效，返回是否发生 expired -> valid 转换。"""
+        async with self._lock:
+            if not self._platform_expired(platform):
+                return False
+            platform_data = self._cache[platform]
+            if not isinstance(platform_data, dict):
+                self._cache[platform] = {"valid": True, "notified": False}
+            else:
+                platform_data["valid"] = True
+                platform_data["notified"] = False
+            await asyncio.to_thread(self._save_cache)
+            logger.debug("已标记 %s Cookie为有效状态", platform)
+            return True
 
     async def reset_all(self):
         """重置所有Cookie状态为有效（项目启动时调用，异步方法，带锁保护）"""

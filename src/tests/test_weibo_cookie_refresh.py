@@ -518,12 +518,22 @@ async def test_cookiecloud_refresh_success_skips_browser(monkeypatch) -> None:
         lambda config_arg, observation=None: False,
     )
 
+    async def fake_notify(*args, **kwargs):
+        seen["notified"] = True
+        return False
+
+    monkeypatch.setattr(
+        "src.tasks.weibo_cookie_notify.notify_after_cookiecloud_sync",
+        fake_notify,
+    )
+
     outcome = await refresh.run_weibo_cookie_refresh_once()
 
     assert outcome is TASK_SUCCESS
     assert seen["pulled"] is True
     assert seen["summary"].cookiecloud_used is True
     assert seen["summary"].sub_rotated is True
+    assert seen["notified"] is True
 
 
 def test_push_summary_never_contains_cookie_value() -> None:

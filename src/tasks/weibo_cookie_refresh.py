@@ -731,6 +731,7 @@ async def _run_cookiecloud_refresh(config: AppConfig) -> TaskOutcome | None:
         return None
 
     logger.info("微博 Cookie 刷新：CookieCloud 已启用，开始拉取最新微博 Cookie")
+    previous_cookie = str(config.weibo_cookie or "")
     result = await pull_and_apply_cookiecloud(config)
     observation = result.observation
     stale = bool(result.success and sub_stale_warning_needed(config, observation))
@@ -753,6 +754,14 @@ async def _run_cookiecloud_refresh(config: AppConfig) -> TaskOutcome | None:
             "已轮换" if observation and observation.rotated else "未变化",
         )
         await _send_summary_safely(config, summary)
+        from src.tasks.weibo_cookie_notify import notify_after_cookiecloud_sync
+
+        await notify_after_cookiecloud_sync(
+            get_config(reload=True),
+            result,
+            source="CookieCloud 每日同步",
+            previous_cookie=previous_cookie,
+        )
         if stale and observation is not None:
             try:
                 await _send_sub_stale_reminder(config, observation.unchanged_days)
@@ -846,6 +855,13 @@ async def run_weibo_cookie_refresh_once() -> TaskOutcome:
         sub_stale_warning=stale,
     )
     await _send_summary_safely(config, summary)
+    if summary.success:
+        from src.tasks.weibo_cookie_notify import notify_weibo_cookie_transition
+
+        await notify_weibo_cookie_transition(
+            get_config(reload=True),
+            source="每日 Cookie 刷新",
+        )
     if stale and sub_unchanged_days is not None:
         try:
             await _send_sub_stale_reminder(config, sub_unchanged_days)

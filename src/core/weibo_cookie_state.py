@@ -120,3 +120,18 @@ def mark_recovery_attempt(*, now: float | None = None) -> None:
         state = _read_state()
         state["last_recovery_attempt_at"] = current
         _write_state(state)
+
+
+def last_recovery_fingerprint() -> str:
+    """读取上次按需恢复时记录的 CookieCloud 远端指纹。"""
+    with _LOCK:
+        return str(_read_state().get("last_recovery_remote_fingerprint") or "")
+
+
+def mark_recovery_fingerprint(fingerprint: str) -> None:
+    """记录本次看到的 CookieCloud 远端指纹，供冷却期内比对是否变化。"""
+    value = str(fingerprint or "").strip()
+    with _LOCK:
+        state = _read_state()
+        state["last_recovery_remote_fingerprint"] = value
+        _write_state(state)

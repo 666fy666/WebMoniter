@@ -534,6 +534,7 @@ async def _try_recover_chaohua_cookie(current_cookie: str) -> str:
     config = get_config(reload=True)
     if not cookiecloud_ready(config):
         return ""
+    previous_cookie = str(config.weibo_cookie or current_cookie or "")
     result = await try_recover_weibo_cookie_from_cookiecloud(config, reason="超话登录失效")
     if not result.success:
         if result.skipped_cooldown:
@@ -541,7 +542,15 @@ async def _try_recover_chaohua_cookie(current_cookie: str) -> str:
         else:
             logger.warning("微博超话签到：CookieCloud 按需恢复失败：%s", result.error)
         return ""
+    from src.tasks.weibo_cookie_notify import notify_after_cookiecloud_sync
+
     refreshed = get_config(reload=True)
+    await notify_after_cookiecloud_sync(
+        refreshed,
+        result,
+        source="CookieCloud 超话签到恢复",
+        previous_cookie=previous_cookie,
+    )
     cookies = [
         str(item).strip() for item in (refreshed.weibo_chaohua_cookies or []) if str(item).strip()
     ]

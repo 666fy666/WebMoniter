@@ -12,12 +12,15 @@ import requests
 from src.core.cookiecloud import (
     CookieCloudError,
     cookiecloud_ready,
+    fetch_cookiecloud_remote_fingerprint,
     fetch_weibo_cookie_from_cookiecloud,
 )
 from src.core.paths import CONFIG_YAML_FILE
 from src.core.weibo_cookie_state import (
     SubObservation,
+    last_recovery_fingerprint,
     mark_recovery_attempt,
+    mark_recovery_fingerprint,
     observe_sub_cookie,
     recovery_cooldown_remaining,
     sub_unchanged_for_days,
@@ -104,7 +107,9 @@ def _cookie_domain_allowed(domain: str) -> bool:
     host = str(domain or "").strip().lower().lstrip(".")
     if not host:
         return True
-    return any(host == allowed or host.endswith(f".{allowed}") for allowed in _HYDRATE_COOKIE_DOMAINS)
+    return any(
+        host == allowed or host.endswith(f".{allowed}") for allowed in _HYDRATE_COOKIE_DOMAINS
+    )
 
 
 def _cookie_pairs_from_jar(cookie_jar: Any) -> list[tuple[str, str]]:
@@ -380,28 +385,58 @@ def sub_stale_warning_needed(config: AppConfig, observation: SubObservation | No
     return sub_unchanged_for_days(days)
 
 
+async def _current_remote_fingerprint(config: AppConfig) -> str:
+    """读取 CookieCloud 远端指纹；失败时返回空字符串，不抛出敏感信息。"""
+    try:
+        return await asyncio.to_thread(
+            fetch_cookiecloud_remote_fingerprint,
+            config.cookiecloud_url,
+            config.cookiecloud_uuid,
+        )
+    except CookieCloudError as exc:
+        logger.info("CookieCloud：读取远端指纹失败：%s", exc)
+        return ""
+    except Exception as exc:  # noqa: BLE001
+        logger.info("CookieCloud：读取远端指纹异常（%s）", type(exc).__name__)
+        return ""
+
+
 async def try_recover_weibo_cookie_from_cookiecloud(
     config: AppConfig | None = None,
     *,
     reason: str = "登录失效",
 ) -> CookieCloudSyncResult:
-    """监控或签到发现 Cookie 失效时按需拉取；带冷却，失败时返回原因。"""
+    """监控或签到发现 Cookie 失效时按需拉取；带冷却，失败时返回原因。
+
+    冷却期内若远端 payload / update_time / 内容指纹已变化，则立即绕过冷却拉取。
+    """
     current = config or get_config(reload=True)
     if not cookiecloud_ready(current):
         return CookieCloudSyncResult(False, error="CookieCloud 未启用或配置不完整")
 
     async with _RECOVERY_LOCK:
         remaining = recovery_cooldown_remaining(_cooldown_seconds(current))
+        remote_fingerprint = await _current_remote_fingerprint(current)
         if remaining > 0:
-            logger.info(
-                "CookieCloud：按需恢复处于冷却中（剩余 %.0f 秒），跳过本次拉取",
-                remaining,
-            )
-            return CookieCloudSyncResult(
-                False,
-                error="CookieCloud 按需恢复冷却中",
-                skipped_cooldown=True,
-            )
+            previous_fingerprint = last_recovery_fingerprint()
+            remote_changed = bool(remote_fingerprint and remote_fingerprint != previous_fingerprint)
+            if not remote_changed:
+                logger.info(
+                    "CookieCloud：按需恢复处于冷却中（剩余 %.0f 秒），跳过本次拉取",
+                    remaining,
+                )
+                return CookieCloudSyncResult(
+                    False,
+                    error="CookieCloud 按需恢复冷却中",
+                    skipped_cooldown=True,
+                )
+            logger.info("CookieCloud：远端数据已变化，跳过冷却并立即拉取最新 Cookie")
         mark_recovery_attempt()
+        if remote_fingerprint:
+            mark_recovery_fingerprint(remote_fingerprint)
         logger.info("CookieCloud：检测到微博%s，开始按需拉取最新 Cookie", reason)
-        return await pull_and_apply_cookiecloud(get_config(reload=True))
+        result = await pull_and_apply_cookiecloud(get_config(reload=True))
+        latest_fingerprint = await _current_remote_fingerprint(get_config(reload=True))
+        if latest_fingerprint:
+            mark_recovery_fingerprint(latest_fingerprint)
+        return result
