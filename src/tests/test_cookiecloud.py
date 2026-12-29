@@ -220,7 +220,7 @@ async def test_recovery_cooldown_and_unreachable(monkeypatch, tmp_path) -> None:
     )
     calls = {"count": 0}
 
-    async def fail_pull(config_arg=None):
+    async def fail_pull(config_arg=None, *, raw):
         calls["count"] += 1
         return sync.CookieCloudSyncResult(False, error="CookieCloud 请求失败（ConnectionError）")
 
@@ -228,8 +228,8 @@ async def test_recovery_cooldown_and_unreachable(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(sync, "get_config", lambda reload=False: config)
     monkeypatch.setattr(
         sync,
-        "fetch_cookiecloud_remote_fingerprint",
-        lambda url, uuid: "fingerprint-old",
+        "fetch_cookiecloud_raw",
+        lambda url, uuid: {"encrypted": "fingerprint-old"},
     )
 
     first = await sync.try_recover_weibo_cookie_from_cookiecloud(config, reason="Cookie 失效")
@@ -240,7 +240,9 @@ async def test_recovery_cooldown_and_unreachable(monkeypatch, tmp_path) -> None:
     assert second.skipped_cooldown is True
     assert calls["count"] == 1
     assert recovery_cooldown_remaining(1800) > 0
-    assert last_recovery_fingerprint() == "fingerprint-old"
+    assert last_recovery_fingerprint() == cookiecloud.cookiecloud_remote_fingerprint(
+        {"encrypted": "fingerprint-old"}
+    )
 
 
 def test_cookiecloud_ready_requires_complete_enabled_config() -> None:
@@ -445,7 +447,7 @@ async def test_recovery_cooldown_bypassed_when_remote_fingerprint_changes(
     fingerprints = {"value": "fingerprint-old"}
     calls = {"count": 0}
 
-    async def fake_pull(config_arg=None):
+    async def fake_pull(config_arg=None, *, raw):
         calls["count"] += 1
         if calls["count"] == 1:
             return sync.CookieCloudSyncResult(False, error="微博登录接口返回未登录状态")
@@ -455,8 +457,8 @@ async def test_recovery_cooldown_bypassed_when_remote_fingerprint_changes(
     monkeypatch.setattr(sync, "get_config", lambda reload=False: config)
     monkeypatch.setattr(
         sync,
-        "fetch_cookiecloud_remote_fingerprint",
-        lambda url, uuid: fingerprints["value"],
+        "fetch_cookiecloud_raw",
+        lambda url, uuid: {"encrypted": fingerprints["value"]},
     )
 
     first = await sync.try_recover_weibo_cookie_from_cookiecloud(config, reason="Cookie 失效")
@@ -468,4 +470,42 @@ async def test_recovery_cooldown_bypassed_when_remote_fingerprint_changes(
     assert skipped.skipped_cooldown is True
     assert recovered.success is True
     assert calls["count"] == 2
-    assert last_recovery_fingerprint() == "fingerprint-new"
+    assert last_recovery_fingerprint() == cookiecloud.cookiecloud_remote_fingerprint(
+        {"encrypted": "fingerprint-new"}
+    )
+
+
+@pytest.mark.asyncio
+async def test_recovery_fetches_exactly_once(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock, Mock
+
+    monkeypatch.setattr("src.core.weibo_cookie_state.get_data_dir", lambda: tmp_path)
+    cfg = AppConfig(
+        cookiecloud_enabled=True,
+        cookiecloud_url="https://example.org",
+        cookiecloud_uuid="test",
+        cookiecloud_password="test",
+        weibo_cookie="SUB=new; XSRF-TOKEN=ok",
+    )
+    raw = {
+        "cookie_data": {
+            "weibo.com": [
+                {"name": "SUB", "value": "new", "domain": "weibo.com"},
+                {"name": "XSRF-TOKEN", "value": "ok", "domain": "weibo.com"},
+            ]
+        }
+    }
+    fetch = Mock(return_value=raw)
+    monkeypatch.setattr(sync, "fetch_cookiecloud_raw", fetch)
+    monkeypatch.setattr(cookiecloud, "fetch_cookiecloud_raw", fetch)
+    monkeypatch.setattr(sync, "_validate_pulled_cookie", AsyncMock(return_value=""))
+    monkeypatch.setattr(sync, "get_config", lambda **kw: cfg)
+    monkeypatch.setattr(
+        sync,
+        "apply_config_updates",
+        AsyncMock(return_value=sync.ConfigUpdateResult((), (), (), False)),
+    )
+    result = await sync.try_recover_weibo_cookie_from_cookiecloud(cfg)
+    assert result.success and "SUB=new" in result.cookie_string
+    fetch.assert_called_once()
+    assert last_recovery_fingerprint() == cookiecloud.cookiecloud_remote_fingerprint(raw)

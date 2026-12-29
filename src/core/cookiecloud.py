@@ -326,8 +326,14 @@ def fetch_cookiecloud_payload(
     timeout: float = _FETCH_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """GET {url}/get/{uuid}，解密 encrypted 或直接读取 cookie_data。"""
-    payload = fetch_cookiecloud_raw(url, uuid, timeout=timeout)
+    return decode_cookiecloud_response(
+        fetch_cookiecloud_raw(url, uuid, timeout=timeout), uuid, password
+    )
 
+
+def decode_cookiecloud_response(
+    payload: dict[str, Any], uuid: str, password: str
+) -> dict[str, Any]:
     encrypted = payload.get("encrypted")
     if isinstance(encrypted, str) and encrypted.strip():
         decrypted = decrypt_cookiecloud_payload(
@@ -352,9 +358,14 @@ def fetch_weibo_cookie_from_cookiecloud(
     uuid: str,
     password: str,
     domains: tuple[str, ...] | list[str] | None = None,
+    raw: dict | None = None,
 ) -> str:
     """拉取 CookieCloud 并返回微博 Cookie 字符串。"""
-    payload = fetch_cookiecloud_payload(url, uuid, password)
+    payload = (
+        fetch_cookiecloud_payload(url, uuid, password)
+        if raw is None
+        else decode_cookiecloud_response(raw, uuid, password)
+    )
     cookie_string = extract_weibo_cookie_string(payload, domains)
     if not cookie_string:
         raise CookieCloudError("CookieCloud 中未找到可用的微博 Cookie")
