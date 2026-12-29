@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "ONER 小红书/微博 Cookie 同步",
+  "version": "1.1.0",
+  "description": "读取当前 Chrome 小红书与微博 Cookie 并同步到本机 WebMoniter 接收口。",
+  "permissions": ["cookies", "alarms"],
+  "host_permissions": [
+    "https://*.xiaohongshu.com/*",
+    "https://*.weibo.com/*",
+    "https://*.weibo.cn/*",
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "小红书 / 微博 Cookie 同步"
+  }
+}
