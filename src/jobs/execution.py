@@ -22,6 +22,47 @@ logger = logging.getLogger(__name__)
 RunFunction = Callable[[], Awaitable[object]]
 
 
+HISTORY_LIMIT = 10_000
+CLEANUP_BATCH = 100
+CLEANUP_SQL = """DELETE FROM runs WHERE rowid IN (
+    SELECT rowid FROM runs ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET ?
+) AND status NOT IN ('queued','running')"""
+
+
+async def _init_summaries(db):
+    await db.executescript("""
+        CREATE TABLE IF NOT EXISTS job_latest_status AS SELECT * FROM runs WHERE 0;
+        CREATE UNIQUE INDEX IF NOT EXISTS latest_job ON job_latest_status(job_id);
+        CREATE TABLE IF NOT EXISTS job_daily_stats(
+            day TEXT, job_id TEXT, status TEXT, count INTEGER, duration_ms REAL,
+            PRIMARY KEY(day,job_id,status)
+        );
+        INSERT OR IGNORE INTO job_latest_status
+        SELECT * FROM runs WHERE rowid IN (
+            SELECT (SELECT rowid FROM runs WHERE job_id=j.job_id
+                    ORDER BY created_at DESC,rowid DESC LIMIT 1)
+            FROM (SELECT DISTINCT job_id FROM runs) j
+        );
+        CREATE TRIGGER IF NOT EXISTS latest_insert AFTER INSERT ON runs
+        BEGIN
+            INSERT OR REPLACE INTO job_latest_status SELECT * FROM runs WHERE rowid=NEW.rowid;
+        END;
+        CREATE TRIGGER IF NOT EXISTS latest_update AFTER UPDATE ON runs
+        WHEN EXISTS(SELECT 1 FROM job_latest_status WHERE job_id=NEW.job_id AND run_id=NEW.run_id)
+        BEGIN
+            INSERT OR REPLACE INTO job_latest_status SELECT * FROM runs WHERE rowid=NEW.rowid;
+        END;
+        CREATE TRIGGER IF NOT EXISTS daily_result AFTER UPDATE ON runs
+        WHEN OLD.finished_at IS NULL AND NEW.finished_at IS NOT NULL
+        BEGIN
+            INSERT INTO job_daily_stats VALUES(date(NEW.finished_at,'unixepoch','localtime'),
+                NEW.job_id,NEW.status,1,NEW.duration_ms)
+            ON CONFLICT(day,job_id,status) DO UPDATE SET
+                count=count+1,duration_ms=duration_ms+NEW.duration_ms;
+        END;
+    """)
+
+
 class QueueFullError(RuntimeError):
     pass
 
@@ -29,6 +70,8 @@ class QueueFullError(RuntimeError):
 class ExecutionService:
     def __init__(self, path: Path, concurrency: int = 4, capacity: int = 100):
         self.path = path
+        self.completed = 0
+        self.revision = uuid.uuid4().hex
         self.concurrency = concurrency
         self.queue: asyncio.Queue = asyncio.Queue(maxsize=capacity)
         self.active: dict[str, str] = {}
@@ -63,11 +106,13 @@ class ExecutionService:
                 await db.execute(
                     "CREATE INDEX IF NOT EXISTS runs_job ON runs(job_id, created_at DESC)"
                 )
+                await _init_summaries(db)
                 await db.execute(
                     "UPDATE runs SET status='interrupted', finished_at=?, message='服务重启，执行已中断' "
                     "WHERE status IN ('queued', 'running')",
                     (time.time(),),
                 )
+                await db.execute(CLEANUP_SQL, (HISTORY_LIMIT,))
                 await db.commit()
             except BaseException:
                 await db.close()
@@ -93,6 +138,7 @@ class ExecutionService:
                 (run_id, job_id, source, time.time()),
             )
             await self.db.commit()
+            self.revision = run_id
             self.active[job_id] = run_id
             self.queue.put_nowait((run_id, job_id, func))
             return {"run_id": run_id, "duplicate": False}
@@ -120,12 +166,12 @@ class ExecutionService:
                     run_id,
                 ),
             )
-            # A bounded operational history; active records are always retained.
-            await self.db.execute(
-                "DELETE FROM runs WHERE status NOT IN ('queued','running') AND run_id NOT IN "
-                "(SELECT run_id FROM runs ORDER BY created_at DESC LIMIT 10000)"
-            )
+            if status != "running":
+                self.completed += 1
+                if self.completed % CLEANUP_BATCH == 0:
+                    await self.db.execute(CLEANUP_SQL, (HISTORY_LIMIT,))
             await self.db.commit()
+            self.revision = uuid.uuid4().hex
 
     async def _worker(self) -> None:
         while True:
@@ -155,18 +201,13 @@ class ExecutionService:
         async with self.lock:
             if self.db is None:
                 return []
-            query = "SELECT run_id,job_id,source,status,created_at,started_at,finished_at,message,total,succeeded,failed,skipped,duration_ms FROM runs"
+            table = "job_latest_status" if latest_per_job and not run_id else "runs"
+            query = f"SELECT * FROM {table}"
             params: tuple = ()
             if run_id:
                 query += " WHERE run_id=?"
                 params = (run_id,)
-            elif latest_per_job:
-                query += (
-                    " WHERE rowid IN (SELECT r.rowid FROM runs r WHERE r.rowid="
-                    "(SELECT n.rowid FROM runs n WHERE n.job_id=r.job_id "
-                    "ORDER BY n.created_at DESC,n.rowid DESC LIMIT 1))"
-                )
-            query += " ORDER BY created_at DESC LIMIT ?"
+            query += " ORDER BY created_at DESC,rowid DESC LIMIT ?"
             async with self.db.execute(query, (*params, min(max(limit, 1), 200))) as cursor:
                 names = [column[0] for column in cursor.description]
                 return [dict(zip(names, row, strict=True)) for row in await cursor.fetchall()]

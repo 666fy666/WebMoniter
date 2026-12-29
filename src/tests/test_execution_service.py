@@ -121,3 +121,26 @@ async def test_latest_runs_keeps_quiet_jobs(tmp_path):
         assert {row["job_id"] for row in rows} == {"quiet", "busy"}
     finally:
         await service.stop()
+
+
+@pytest.mark.asyncio
+async def test_latest_survives_history_pruning_and_restart(monkeypatch, tmp_path):
+    monkeypatch.setattr("src.jobs.execution.HISTORY_LIMIT", 2)
+    monkeypatch.setattr("src.jobs.execution.CLEANUP_BATCH", 2)
+    service = ExecutionService(tmp_path / "runs.db")
+    await service.start()
+    try:
+        for job in ("quiet", "busy", "busy", "busy"):
+            await service.submit(job, lambda: asyncio.sleep(0, result=True))
+            await service.queue.join()
+        assert len(await service.list_runs()) == 2
+        await service.stop()
+        await service.start()
+        assert {r["job_id"] for r in await service.list_runs(latest_per_job=True)} == {
+            "quiet",
+            "busy",
+        }
+        async with service.db.execute("SELECT SUM(count) FROM job_daily_stats") as cur:
+            assert (await cur.fetchone())[0] == 4
+    finally:
+        await service.stop()
