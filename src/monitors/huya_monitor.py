@@ -10,6 +10,7 @@ import aiohttp
 from aiohttp import ClientSession, ClientTimeout
 
 from src.core.http import fetch_hitokoto_quote
+from src.jobs.task_outcome import TASK_SKIPPED, TaskResult
 from src.monitors.base import BaseMonitor, CookieExpiredError
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours
 
@@ -70,8 +71,7 @@ class HuyaMonitor(BaseMonitor):
             self._is_first_time = len(self.old_data_dict) == 0
         except Exception as e:
             self.logger.error(f"加载旧数据失败: {e}")
-            self.old_data_dict = {}
-            self._is_first_time = True  # 出错时也认为是首次创建
+            raise
 
     async def get_info(self, room_id: str) -> dict:
         """获取直播状态"""
@@ -140,10 +140,10 @@ class HuyaMonitor(BaseMonitor):
         except CookieExpiredError as e:
             # Cookie失效，使用基类统一处理
             await self.handle_cookie_expired(e)
-            return  # 不再抛出异常，直接返回
+            return False
         except Exception as e:
             self.logger.debug(f"获取房间 {room_id} 信息失败: {e}")
-            return
+            return False
 
         if room_id in self.old_data_dict:
             old_info = self.old_data_dict[room_id]
@@ -177,6 +177,7 @@ class HuyaMonitor(BaseMonitor):
             else:
                 self.logger.info(f"新录入主播: {data['name']}")
                 await self.push_notification(data, 1)
+        return True
 
     async def push_notification(self, data: dict, res: int):
         """发送推送通知"""
@@ -252,7 +253,7 @@ class HuyaMonitor(BaseMonitor):
         channels = getattr(self.config, "huya_push_channels", None)
         return channels if channels else None
 
-    async def run(self):
+    async def run(self) -> TaskResult:
         """运行监控"""
         # 热重载：重新加载config.yml文件中的配置（如果文件被修改）
         new_config = get_config(reload=False)  # 使用自动检测，不需要强制重载
@@ -297,7 +298,7 @@ class HuyaMonitor(BaseMonitor):
                                 self.monitor_name,
                                 verification_errors,
                             )
-                            return
+                            return TaskResult.targets([], unresolved=len(self.huya_config.rooms))
                     except Exception as e:
                         self.logger.debug(
                             "Cookie验证时发生错误（房间%s）: %s，继续尝试",
@@ -311,18 +312,18 @@ class HuyaMonitor(BaseMonitor):
                                 self.monitor_name,
                                 verification_errors,
                             )
-                            return
+                            return TaskResult.targets([], unresolved=len(self.huya_config.rooms))
 
                 if not verification_success:
                     self.logger.warning("%s Cookie验证未成功，跳过本次执行", self.monitor_name)
-                    return
+                    return TaskResult.targets([], unresolved=len(self.huya_config.rooms))
             else:
                 self.logger.warning("%s 无房间ID，跳过本次执行", self.monitor_name)
-                return
+                return TASK_SKIPPED
         try:
             if not self.huya_config.rooms:
                 self.logger.warning("%s 没有配置房间ID，跳过本次执行", self.monitor_name)
-                return
+                return TASK_SKIPPED
 
             # 创建信号量控制并发数
             semaphore = asyncio.Semaphore(self.huya_config.concurrency)
@@ -344,6 +345,7 @@ class HuyaMonitor(BaseMonitor):
             raise
         finally:
             self.logger.debug("执行完成 %s", self.monitor_name)
+        return TaskResult.targets(results)
 
     @property
     def monitor_name(self) -> str:
@@ -351,13 +353,15 @@ class HuyaMonitor(BaseMonitor):
         return "虎牙直播监控🐯  🐯  🐯"
 
 
-async def run_huya_monitor() -> None:
+async def run_huya_monitor() -> TaskResult:
     """运行虎牙监控任务（支持配置热重载）。由调度器与注册表调用。"""
     config = get_config(reload=True)
+    if not config.huya_rooms:
+        return TASK_SKIPPED
     logger_instance = logging.getLogger(__name__)
     logger_instance.debug("虎牙监控：已重新加载配置文件")
     async with HuyaMonitor(config) as monitor:
-        await monitor.run()
+        return await monitor.run()
 
 
 def _get_huya_trigger_kwargs(config: AppConfig) -> dict:

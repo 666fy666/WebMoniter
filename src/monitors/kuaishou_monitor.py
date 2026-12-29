@@ -9,6 +9,7 @@ from urllib.parse import urljoin
 import aiohttp
 from bs4 import BeautifulSoup
 
+from src.jobs.task_outcome import TASK_SKIPPED, TaskResult
 from src.monitors.base import BaseMonitor, CookieExpiredError
 from src.monitors.kuaishou_targets import (
     checked_url,
@@ -154,19 +155,20 @@ class KuaishouMonitor(BaseMonitor):
             picurl="",
         )
 
-    async def run(self) -> None:
+    async def run(self) -> TaskResult:
         self.config = get_config(reload=False)
         if not self.config.kuaishou_enable:
-            return
+            return TASK_SKIPPED
         cfg = self.config.get_kuaishou_config()
         await prune_targets(self.db, cfg.targets)
         if self.skip_if_no_targets(cfg.targets, "快手主播"):
-            return
+            return TASK_SKIPPED
         rows = await self.db.execute_query(
             "SELECT target_key, target, principal_id FROM kuaishou_targets"
         )
         cached = {target: principal for _, target, principal in rows}
         principals = set()
+        unresolved = 0
         for target in cfg.targets:
             try:
                 principal = cached.get(target) or await self.resolve_target(target)
@@ -181,6 +183,7 @@ class KuaishouMonitor(BaseMonitor):
                     )
                 principals.add(principal)
             except (ValueError, aiohttp.ClientError, TimeoutError):
+                unresolved += 1
                 self.logger.warning(
                     "快手目标 %s 解析失败，请检查链接或改用网页版主页", target_key(target)[:8]
                 )
@@ -190,6 +193,7 @@ class KuaishouMonitor(BaseMonitor):
             async with semaphore:
                 try:
                     await self.process_room(principal)
+                    return True
                 except CookieExpiredError as exc:
                     await self.handle_cookie_expired(exc)
                 except Exception as exc:
@@ -200,14 +204,19 @@ class KuaishouMonitor(BaseMonitor):
                         str(exc) if isinstance(exc, KuaishouStateError) else type(exc).__name__,
                     )
 
-        await asyncio.gather(*(process(principal) for principal in sorted(principals)))
+                return False
+
+        results = await asyncio.gather(
+            *(process(principal) for principal in sorted(principals)), return_exceptions=True
+        )
         # 请求期间配置可能已删除目标，不能用轮询开始时的旧列表重新保留记录。
         await prune_targets(self.db, get_config(reload=False).get_kuaishou_config().targets)
+        return TaskResult.targets(results, unresolved=unresolved)
 
 
-async def run_kuaishou_monitor() -> None:
+async def run_kuaishou_monitor() -> TaskResult:
     async with KuaishouMonitor(get_config(reload=True)) as monitor:
-        await monitor.run()
+        return await monitor.run()
 
 
 def _get_kuaishou_trigger_kwargs(config: AppConfig) -> dict:

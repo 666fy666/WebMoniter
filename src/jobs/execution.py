@@ -16,6 +16,7 @@ from pathlib import Path
 import aiosqlite
 
 from src.core.paths import DATA_DIR
+from src.jobs.task_outcome import TaskResult
 
 logger = logging.getLogger(__name__)
 RunFunction = Callable[[], Awaitable[object]]
@@ -50,6 +51,14 @@ class ExecutionService:
                     "source TEXT NOT NULL, status TEXT NOT NULL, created_at REAL NOT NULL, "
                     "started_at REAL, finished_at REAL, message TEXT NOT NULL DEFAULT '')"
                 )
+                async with db.execute("PRAGMA table_info(runs)") as cursor:
+                    columns = {row[1] for row in await cursor.fetchall()}
+                for name in ("total", "succeeded", "failed", "skipped", "duration_ms"):
+                    if name not in columns:
+                        kind = "REAL" if name == "duration_ms" else "INTEGER"
+                        await db.execute(
+                            f"ALTER TABLE runs ADD COLUMN {name} {kind} NOT NULL DEFAULT 0"
+                        )
                 await db.execute("CREATE INDEX IF NOT EXISTS runs_created ON runs(created_at DESC)")
                 await db.execute(
                     "CREATE INDEX IF NOT EXISTS runs_job ON runs(job_id, created_at DESC)"
@@ -88,14 +97,28 @@ class ExecutionService:
             self.queue.put_nowait((run_id, job_id, func))
             return {"run_id": run_id, "duplicate": False}
 
-    async def _update(self, run_id: str, status: str, message: str = "") -> None:
+    async def _update(
+        self, run_id: str, status: str, message: str = "", result: TaskResult | None = None
+    ) -> None:
         async with self.lock:
             if self.db is None:
                 return
+            result = result or TaskResult("skipped")
             column = "started_at" if status == "running" else "finished_at"
             await self.db.execute(
-                f"UPDATE runs SET status=?, {column}=?, message=? WHERE run_id=?",
-                (status, time.time(), message[:500], run_id),
+                f"UPDATE runs SET status=?, {column}=?, message=?, total=?, succeeded=?, failed=?, skipped=?, "
+                "duration_ms=COALESCE((? - started_at)*1000, 0) WHERE run_id=?",
+                (
+                    status,
+                    time.time(),
+                    message[:500],
+                    result.total,
+                    result.succeeded,
+                    result.failed,
+                    result.skipped,
+                    time.time(),
+                    run_id,
+                ),
             )
             # A bounded operational history; active records are always retained.
             await self.db.execute(
@@ -110,14 +133,9 @@ class ExecutionService:
             try:
                 await self._update(run_id, "running")
                 result = await func()
-                from src.jobs.task_outcome import TaskResult
-
-                state = (
-                    result.status
-                    if isinstance(result, TaskResult)
-                    else ("failed" if result is False else "success")
-                )
-                await self._update(run_id, state)
+                if not isinstance(result, TaskResult):
+                    result = TaskResult("success" if result is True else "failed")
+                await self._update(run_id, result.status, result.message, result)
             except asyncio.CancelledError:
                 await self._update(run_id, "interrupted", "服务关闭，执行已中断")
                 raise
@@ -137,7 +155,7 @@ class ExecutionService:
         async with self.lock:
             if self.db is None:
                 return []
-            query = "SELECT run_id,job_id,source,status,created_at,started_at,finished_at,message FROM runs"
+            query = "SELECT run_id,job_id,source,status,created_at,started_at,finished_at,message,total,succeeded,failed,skipped,duration_ms FROM runs"
             params: tuple = ()
             if run_id:
                 query += " WHERE run_id=?"

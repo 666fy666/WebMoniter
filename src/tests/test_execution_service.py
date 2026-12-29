@@ -61,7 +61,13 @@ async def test_restart_interrupts_work_without_replaying(tmp_path):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "outcome, expected",
-    [(True, "success"), (False, "failed"), (TASK_SKIPPED, "skipped"), (TASK_PARTIAL, "partial")],
+    [
+        (None, "failed"),
+        (True, "success"),
+        (False, "failed"),
+        (TASK_SKIPPED, "skipped"),
+        (TASK_PARTIAL, "partial"),
+    ],
 )
 async def test_explicit_outcomes(tmp_path, outcome, expected):
     service = ExecutionService(tmp_path / "runs.db")

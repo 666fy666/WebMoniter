@@ -9,6 +9,7 @@ import aiohttp
 from aiohttp import ClientSession, ClientTimeout
 
 from src.jobs.registry import register_monitor
+from src.jobs.task_outcome import TASK_SKIPPED, TaskResult
 from src.monitors.base import BaseMonitor
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours
 
@@ -70,10 +71,7 @@ class BilibiliMonitor(BaseMonitor):
             self._is_first_time_live = len(self.old_live_dict) == 0
         except Exception as e:
             self.logger.error(f"加载旧数据失败: {e}")
-            self.old_dynamic_dict = {}
-            self.old_live_dict = {}
-            self._is_first_time_dynamic = True
-            self._is_first_time_live = True
+            raise
 
     async def _get_buvid3(self) -> str | None:
         """获取 buvid3（可选）"""
@@ -359,12 +357,12 @@ class BilibiliMonitor(BaseMonitor):
         channels = getattr(self.config, "bilibili_push_channels", None)
         return channels if channels else None
 
-    async def run(self):
+    async def run(self) -> TaskResult:
         new_config = get_config(reload=False)
         self.config = new_config
         self.bilibili_config = new_config.get_bilibili_config()
         if self.skip_if_no_targets(self.bilibili_config.uids, "UID"):
-            return
+            return TASK_SKIPPED
 
         if self.session:
             self.session.headers["User-Agent"] = BILIBILI_USER_AGENT
@@ -388,20 +386,23 @@ class BilibiliMonitor(BaseMonitor):
                 if errors:
                     self.logger.warning(f"UID {uid}: {' '.join(errors)}")
 
+                return not errors
+
         tasks = [process_uid(uid) for uid in self.bilibili_config.uids]
-        await asyncio.gather(*tasks, return_exceptions=True)
+        results = await asyncio.gather(*tasks, return_exceptions=True)
         self.logger.debug("执行完成 %s", self.monitor_name)
+        return TaskResult.targets(results)
 
     @property
     def monitor_name(self) -> str:
         return "哔哩哔哩监控📺  📺  📺"
 
 
-async def run_bilibili_monitor() -> None:
+async def run_bilibili_monitor() -> TaskResult:
     config = get_config(reload=True)
     logging.getLogger(__name__).debug("哔哩哔哩监控：已重新加载配置文件")
     async with BilibiliMonitor(config) as monitor:
-        await monitor.run()
+        return await monitor.run()
 
 
 def _get_bilibili_trigger_kwargs(config: AppConfig) -> dict:

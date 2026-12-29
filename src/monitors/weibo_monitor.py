@@ -19,6 +19,7 @@ from PIL import Image, ImageOps
 from src.core.http import create_certifi_connector
 from src.core.paths import DATA_DIR
 from src.core.weibo_http import WEIBO_DESKTOP_USER_AGENT
+from src.jobs.task_outcome import TASK_SKIPPED, TaskResult
 from src.monitors.base import BaseMonitor, CookieExpiredError
 from src.push_channel.rich_text import RichText, RichTextBuilder, RichTextSegment
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours
@@ -90,8 +91,7 @@ class WeiboMonitor(BaseMonitor):
             self._is_first_time = len(self.old_data_dict) == 0
         except Exception as e:
             self.logger.error(f"加载旧数据失败: {e}")
-            self.old_data_dict = {}
-            self._is_first_time = True  # 出错时也认为是首次创建
+            raise
 
     def _has_wecom_apps_channel(self) -> bool:
         """检查是否有企业微信应用推送通道"""
@@ -2159,15 +2159,15 @@ class WeiboMonitor(BaseMonitor):
                     await self.mark_cookie_valid()
                 except CookieExpiredError as retry_error:
                     await super().handle_cookie_expired(retry_error)
-                    return
+                    return False
                 except Exception as retry_exc:
                     self.logger.error(f"获取用户 {uid} 数据失败: {retry_exc}")
-                    return
+                    return False
             else:
-                return
+                return False
         except Exception as e:
             self.logger.error(f"获取用户 {uid} 数据失败: {e}")
-            return
+            return False
 
         from src.core.weibo_dates import _parse_weibo_created_at
 
@@ -2188,7 +2188,7 @@ class WeiboMonitor(BaseMonitor):
 
             if diff == 0:
                 if self._is_stale_status_snapshot(new_data, old_info):
-                    return
+                    return True
 
                 old_retweeted_status = old_info[9] if len(old_info) > 9 else "{}"
                 text_changed = not self._texts_equivalent(
@@ -2305,6 +2305,7 @@ class WeiboMonitor(BaseMonitor):
                     updated = await self.db.execute_update(sql, new_data)
                     if not updated:
                         self.logger.error("%s 微博数据补偿写入数据库失败", new_data["用户名"])
+                        return False
                     else:
                         self.old_data_dict[uid] = self._data_to_old_info_tuple(new_data)
                         if should_push_long_text:
@@ -2330,7 +2331,7 @@ class WeiboMonitor(BaseMonitor):
                 updated = await self.db.execute_update(sql, new_data)
                 if not updated:
                     self.logger.error("更新 %s 微博数据失败，跳过推送", new_data["用户名"])
-                    return
+                    return False
 
                 posts_to_push: list[dict] = []
                 if diff > 0:
@@ -2378,7 +2379,7 @@ class WeiboMonitor(BaseMonitor):
             inserted = await self.db.execute_insert(sql, new_data)
             if not inserted:
                 self.logger.error("插入 %s 微博数据失败，跳过推送", new_data["用户名"])
-                return
+                return False
 
             if self._is_first_time:
                 self.logger.info(f"{new_data['用户名']} 新收录（首次创建数据库，跳过推送）")
@@ -2387,6 +2388,7 @@ class WeiboMonitor(BaseMonitor):
                 await self.push_notification(new_data, 1)
 
             self.old_data_dict[uid] = self._data_to_old_info_tuple(new_data)
+        return True
 
     @staticmethod
     def _without_visible_urls(value: object) -> str:
@@ -2851,7 +2853,7 @@ class WeiboMonitor(BaseMonitor):
         channels = getattr(self.config, "weibo_push_channels", None)
         return channels if channels else None
 
-    async def run(self):
+    async def run(self) -> TaskResult:
         """运行监控"""
         # 热重载：重新加载config.yml文件中的配置（如果文件被修改）
         old_cookie = self.weibo_config.cookie
@@ -2917,7 +2919,7 @@ class WeiboMonitor(BaseMonitor):
                                 self.monitor_name,
                                 verification_errors,
                             )
-                            return
+                            return TaskResult.targets([], unresolved=len(self.weibo_config.uids))
                     except Exception as e:
                         self.logger.debug(
                             "Cookie验证时发生错误（用户%s）: %s，继续尝试",
@@ -2931,18 +2933,18 @@ class WeiboMonitor(BaseMonitor):
                                 self.monitor_name,
                                 verification_errors,
                             )
-                            return
+                            return TaskResult.targets([], unresolved=len(self.weibo_config.uids))
 
                 if not verification_success:
                     self.logger.warning("%s Cookie验证未成功，跳过本次执行", self.monitor_name)
-                    return
+                    return TaskResult.targets([], unresolved=len(self.weibo_config.uids))
             else:
                 self.logger.warning("%s 无用户ID，跳过本次执行", self.monitor_name)
-                return
+                return TASK_SKIPPED
         try:
             if not self.weibo_config.uids:
                 self.logger.warning("%s 没有配置用户ID，跳过本次执行", self.monitor_name)
-                return
+                return TASK_SKIPPED
 
             # 创建信号量控制并发数
             semaphore = asyncio.Semaphore(self.weibo_config.concurrency)
@@ -2964,6 +2966,7 @@ class WeiboMonitor(BaseMonitor):
             raise
         finally:
             self.logger.debug("执行完成 %s", self.monitor_name)
+        return TaskResult.targets(results)
 
     @property
     def monitor_name(self) -> str:
@@ -2971,15 +2974,17 @@ class WeiboMonitor(BaseMonitor):
         return "微博监控🖼️  🖼️  🖼️"
 
 
-async def run_weibo_monitor() -> None:
+async def run_weibo_monitor() -> TaskResult:
     """运行微博监控任务（支持配置热重载）。由调度器与注册表调用。"""
     config = get_config(reload=True)
+    if not config.weibo_uids:
+        return TASK_SKIPPED
     logger_instance = logging.getLogger(__name__)
     logger_instance.debug(
         "微博监控：已重新加载配置文件 (Cookie长度: %s 字符)", len(config.weibo_cookie)
     )
     async with WeiboMonitor(config) as monitor:
-        await monitor.run()
+        return await monitor.run()
 
 
 def _get_weibo_trigger_kwargs(config: AppConfig) -> dict:

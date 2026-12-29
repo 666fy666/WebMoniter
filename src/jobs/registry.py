@@ -105,7 +105,7 @@ def task_job_enabled(job_id: str, config: AppConfig) -> bool:
 
 def register_monitor(
     job_id: str,
-    run_func: Callable[[], Awaitable[None]],
+    run_func: Callable[[], Awaitable[TaskOutcome]],
     get_trigger_kwargs: Callable[[AppConfig], dict[str, Any]],
     *,
     description: str = "",
@@ -116,13 +116,13 @@ def register_monitor(
     """
 
     @functools.wraps(run_func)
-    async def wrapped_run_func() -> None:
+    async def wrapped_run_func() -> TaskOutcome:
         config = get_config()
         if not monitor_job_enabled(job_id, config):
             logger.debug("%s: 当前配置未启用，跳过执行", job_id)
             return TASK_SKIPPED
         async with _task_logging_context(job_id):
-            await run_func()
+            return await run_func()
 
     _upsert_job(
         MONITOR_JOBS,

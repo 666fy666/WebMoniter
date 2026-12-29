@@ -8,6 +8,7 @@ from datetime import datetime
 import aiohttp
 from aiohttp import ClientSession, ClientTimeout
 
+from src.jobs.task_outcome import TASK_SKIPPED, TaskResult
 from src.monitors.base import BaseMonitor
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours
 
@@ -93,8 +94,7 @@ class XhsMonitor(BaseMonitor):
             self._is_first_time = len(self.old_data_dict) == 0
         except Exception as e:
             self.logger.error(f"加载旧数据失败: {e}")
-            self.old_data_dict = {}
-            self._is_first_time = True
+            raise
 
     async def get_info(self, profile_id: str) -> dict:
         """获取用户最新动态"""
@@ -189,13 +189,13 @@ class XhsMonitor(BaseMonitor):
             new_data = await self.get_info(profile_id)
         except Exception as e:
             self.logger.error(f"获取小红书用户 {profile_id} 数据失败: {e}")
-            return
+            return False
 
         if profile_id in self.old_data_dict:
             old_info = self.old_data_dict[profile_id]
             if not self.check_info(new_data, old_info):
                 self.logger.debug(f"{new_data['user_name']} 最近在摸鱼🐟")
-                return
+                return False
 
             sql = (
                 "UPDATE xhs SET user_name=%(user_name)s, latest_note_title=%(latest_note_title)s, "
@@ -217,6 +217,7 @@ class XhsMonitor(BaseMonitor):
             else:
                 self.logger.info(f"{new_data['user_name']} 发布了新笔记📕 (新收录)")
                 await self.push_notification(new_data)
+        return True
 
     async def push_notification(self, data: dict):
         if is_in_quiet_hours(self.config):
@@ -258,12 +259,12 @@ class XhsMonitor(BaseMonitor):
         channels = getattr(self.config, "xhs_push_channels", None)
         return channels if channels else None
 
-    async def run(self):
+    async def run(self) -> TaskResult:
         new_config = get_config(reload=False)
         self.config = new_config
         self.xhs_config = new_config.get_xhs_config()
         if self.skip_if_no_targets(self.xhs_config.profile_ids, "profile_id"):
-            return
+            return TASK_SKIPPED
 
         if self.session:
             self.session.headers["User-Agent"] = XHS_USER_AGENT
@@ -287,17 +288,18 @@ class XhsMonitor(BaseMonitor):
             if isinstance(result, Exception):
                 self.logger.error(f"处理用户 {self.xhs_config.profile_ids[i]} 时出错: {result}")
         self.logger.debug("执行完成 %s", self.monitor_name)
+        return TaskResult.targets(results)
 
     @property
     def monitor_name(self) -> str:
         return "小红书动态监控📕  📕  📕"
 
 
-async def run_xhs_monitor() -> None:
+async def run_xhs_monitor() -> TaskResult:
     config = get_config(reload=True)
     logging.getLogger(__name__).debug("小红书监控：已重新加载配置文件")
     async with XhsMonitor(config) as monitor:
-        await monitor.run()
+        return await monitor.run()
 
 
 def _get_xhs_trigger_kwargs(config: AppConfig) -> dict:

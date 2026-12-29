@@ -9,6 +9,7 @@ import aiohttp
 from aiohttp import ClientSession, ClientTimeout
 
 from src.core.http import fetch_hitokoto_quote
+from src.jobs.task_outcome import TASK_SKIPPED, TaskResult
 from src.monitors.base import BaseMonitor
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours
 
@@ -80,8 +81,7 @@ class DouyinMonitor(BaseMonitor):
             self._is_first_time = len(self.old_data_dict) == 0
         except Exception as e:
             self.logger.error(f"加载旧数据失败: {e}")
-            self.old_data_dict = {}
-            self._is_first_time = True
+            raise
 
     async def get_info(self, douyin_id: str) -> dict:
         """获取直播状态"""
@@ -160,7 +160,7 @@ class DouyinMonitor(BaseMonitor):
             data = await self.get_info(douyin_id)
         except Exception as e:
             self.logger.error(f"获取抖音 {douyin_id} 信息失败: {e}")
-            return
+            return False
 
         if douyin_id in self.old_data_dict:
             old_info = self.old_data_dict[douyin_id]
@@ -191,6 +191,7 @@ class DouyinMonitor(BaseMonitor):
             else:
                 self.logger.info(f"新录入主播: {data['name']}")
                 await self.push_notification(data, 1)
+        return True
 
     async def push_notification(self, data: dict, res: int):
         if is_in_quiet_hours(self.config):
@@ -215,7 +216,7 @@ class DouyinMonitor(BaseMonitor):
             await self.send_push_news(
                 title=f"{data['name']} {status_text}",
                 description=(
-                    f"抖音号: {data['douyin_id']}\n" f"标题: {room_title}\n\n{quote}\n\n{timestamp}"
+                    f"抖音号: {data['douyin_id']}\n标题: {room_title}\n\n{quote}\n\n{timestamp}"
                 ),
                 to_url=f"https://live.douyin.com/{data['douyin_id']}",
                 picurl=pic_url,
@@ -232,12 +233,12 @@ class DouyinMonitor(BaseMonitor):
         channels = getattr(self.config, "douyin_push_channels", None)
         return channels if channels else None
 
-    async def run(self):
+    async def run(self) -> TaskResult:
         new_config = get_config(reload=False)
         self.config = new_config
         self.douyin_config = new_config.get_douyin_config()
         if self.skip_if_no_targets(self.douyin_config.douyin_ids, "抖音号"):
-            return
+            return TASK_SKIPPED
 
         if self.session:
             self.session.headers["User-Agent"] = DOUYIN_USER_AGENT
@@ -257,17 +258,18 @@ class DouyinMonitor(BaseMonitor):
             if isinstance(result, Exception):
                 self.logger.error(f"处理 {self.douyin_config.douyin_ids[i]} 时出错: {result}")
         self.logger.debug("执行完成 %s", self.monitor_name)
+        return TaskResult.targets(results)
 
     @property
     def monitor_name(self) -> str:
         return "抖音直播监控🎬  🎬  🎬"
 
 
-async def run_douyin_monitor() -> None:
+async def run_douyin_monitor() -> TaskResult:
     config = get_config(reload=True)
     logging.getLogger(__name__).debug("抖音监控：已重新加载配置文件")
     async with DouyinMonitor(config) as monitor:
-        await monitor.run()
+        return await monitor.run()
 
 
 def _get_douyin_trigger_kwargs(config: AppConfig) -> dict:
