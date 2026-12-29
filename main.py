@@ -52,6 +52,7 @@ async def main() -> None:
         start_uvicorn_background,
     )
     from src.jobs.scheduler import TaskScheduler
+    from src.services.media import retries
     from src.services.notifications import start_delivery, stop_delivery
     from src.settings.config import AppConfig, get_config, use_published_config
     from src.settings.watcher import ConfigWatcher
@@ -94,6 +95,7 @@ async def main() -> None:
         start_http()
         await cookie_cache.reset_all()
         await reconfigure_database(config)
+        retries.start()
         start_delivery()
 
         scheduler = TaskScheduler(config)
@@ -139,6 +141,7 @@ async def main() -> None:
         # start() 之后、进入 run_forever 之前若失败，此处仍会 stop 已启动的 watcher
         await _stop_config_watcher(config_watcher, logger)
         await _shutdown_step("Web服务器", shutdown_web_server(server, web_task), logger)
+        await _shutdown_step("媒体补偿", retries.stop(), logger)
         await _shutdown_step("通知投递", stop_delivery(), logger)
         await _shutdown_step("HTTP 会话", close_http(), logger)
         use_published_config(False)

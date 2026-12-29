@@ -1,12 +1,14 @@
 import asyncio
+from functools import partial
 
 from aiohttp import ClientSession
 
 from src.jobs.task_outcome import TASK_SKIPPED, TaskResult
 from src.monitors.base import BaseMonitor, CookieExpiredError
-from src.services.media import MediaBudget
+from src.services.media import MediaBudget, retries
 from src.services.notifications import snapshot
 from src.settings.config import AppConfig, get_config
+from src.storage.database import AsyncDatabase
 
 from .client import WeiboClient
 from .cookie import WeiboCookie
@@ -62,6 +64,59 @@ class WeiboMonitor(
         await super().initialize()
         # 加载旧数据
         await self.load_old_info()
+
+    async def _save_new_media(self, data):
+        # 优先取得通知封面，慢下载留给下一轮的媒体补偿。
+        try:
+            async with asyncio.timeout(8):
+                await self._save_post_images(data)
+                await self._save_retweeted_images(data)
+                await self._save_video_cover(data)
+                await self._save_retweeted_video_cover(data)
+        except (TimeoutError, OSError) as exc:
+            self.logger.warning("媒体未完整保存 (%s)，继续处理动态", type(exc).__name__)
+
+    @classmethod
+    async def _recover_media(cls, data, old_info, budget):
+        config = get_config()
+        uid = data["UID"]
+        if (
+            not config.weibo_enable
+            or not config.weibo_uids
+            or uid not in config.get_weibo_config().uids
+        ):
+            return
+        worker = cls(config)
+        worker.media = budget
+        try:
+            async with AsyncDatabase() as db:
+                rows = await db.execute_query(
+                    "SELECT mid,转发微博 FROM weibo WHERE UID=:UID", {"UID": uid}
+                )
+                if not rows or rows[0] != (data["mid"], data["转发微博"]):
+                    return
+                before = (data["图片"], data["转发微博"], data["视频封面"])
+                for check, save in worker._repair_steps():
+                    if check(data, old_info):
+                        await save(data, keep_existing=True)
+                if before != (data["图片"], data["转发微博"], data["视频封面"]):
+                    data["previous_repost"] = before[1]
+                    if not await db.execute_update(
+                        "UPDATE weibo SET 图片=:图片,转发微博=:转发微博,视频封面=:视频封面 "
+                        "WHERE UID=:UID AND mid=:mid AND 转发微博=:previous_repost",
+                        data,
+                    ):
+                        raise RuntimeError("微博媒体补偿写入失败")
+        finally:
+            await worker.close()
+
+    def _repair_steps(self):
+        return (
+            (self._needs_post_image_retry, self._save_post_images),
+            (self._needs_retweeted_image_retry, self._save_retweeted_images),
+            (self._needs_video_cover_retry, self._save_video_cover),
+            (self._needs_retweeted_video_cover_retry, self._save_retweeted_video_cover),
+        )
 
     @snapshot
     async def process_user(self, uid: str):
@@ -160,6 +215,8 @@ class WeiboMonitor(
                     new_data["图片"] = old_info[8]
                 if len(old_info) > WEIBO_VIDEO_COVER_INDEX:
                     new_data["视频封面"] = old_info[WEIBO_VIDEO_COVER_INDEX]
+                if should_update_db:
+                    await retries.cancel(uid)
                 if retweeted_changed:
                     new_retweeted = self._parse_retweeted_status(new_data.get("转发微博"))
                     old_retweeted = self._parse_retweeted_status(old_retweeted_status)
@@ -177,46 +234,35 @@ class WeiboMonitor(
                 else:
                     new_data["转发微博"] = old_retweeted_status
 
-                if self._needs_post_image_retry(new_data, old_info):
-                    image_urls = await self._save_post_images(new_data, keep_existing=True)
-                    should_update_db = True
-                    self.logger.info(
-                        "%s 微博正文图片已补偿下载 %s/%s 张",
-                        new_data["用户名"],
-                        len(image_urls),
-                        len(new_data.get("_pic_url_candidates") or []),
+                missing = [
+                    save for check, save in self._repair_steps() if check(new_data, old_info)
+                ]
+                if missing and not should_update_db:
+                    fields = (
+                        "UID",
+                        "用户名",
+                        "mid",
+                        "图片",
+                        "转发微博",
+                        "视频封面",
+                        "_pic_url_candidates",
+                        "_retweeted_pic_url_candidates",
+                        "_video_cover_url_candidates",
+                        "_retweeted_video_cover_url_candidates",
                     )
-
-                if self._needs_retweeted_image_retry(new_data, old_info):
-                    image_urls = await self._save_retweeted_images(new_data, keep_existing=True)
-                    should_update_db = True
-                    self.logger.info(
-                        "%s 被转发微博图片已补偿下载 %s/%s 张",
-                        new_data["用户名"],
-                        len(image_urls),
-                        len(new_data.get("_retweeted_pic_url_candidates") or []),
+                    payload = {key: new_data.get(key) for key in fields}
+                    if retries.submit(
+                        uid, partial(self._recover_media, payload, old_info, self.media)
+                    ):
+                        return True
+                for save in missing:
+                    before = (new_data["图片"], new_data["转发微博"], new_data["视频封面"])
+                    await save(new_data, keep_existing=True)
+                    should_update_db |= before != (
+                        new_data["图片"],
+                        new_data["转发微博"],
+                        new_data["视频封面"],
                     )
-
-                if self._needs_video_cover_retry(new_data, old_info):
-                    saved_cover = await self._save_video_cover(new_data, keep_existing=True)
-                    if saved_cover and self._local_post_image_exists(saved_cover):
-                        should_update_db = True
-                        self.logger.info("%s 微博视频封面已补偿下载", new_data["用户名"])
-                    else:
-                        self.logger.debug("%s 微博视频封面本轮补偿未成功", new_data["用户名"])
-
-                if self._needs_retweeted_video_cover_retry(new_data, old_info):
-                    saved_cover = await self._save_retweeted_video_cover(
-                        new_data, keep_existing=True
-                    )
-                    if saved_cover and self._local_post_image_exists(saved_cover):
-                        should_update_db = True
-                        self.logger.info("%s 被转发微博视频封面已补偿下载", new_data["用户名"])
-                    else:
-                        self.logger.debug(
-                            "%s 被转发微博视频封面本轮补偿未成功",
-                            new_data["用户名"],
-                        )
 
                 if should_update_db:
                     sql = UPDATE_SQL
@@ -233,10 +279,8 @@ class WeiboMonitor(
                             )
                 self.logger.debug(f"{new_data['用户名']} 最近在摸鱼🐟")
             else:
-                await self._save_post_images(new_data)
-                await self._save_retweeted_images(new_data)
-                await self._save_video_cover(new_data)
-                await self._save_retweeted_video_cover(new_data)
+                await retries.cancel(uid)
+                await self._save_new_media(new_data)
 
                 # 更新数据
                 sql = UPDATE_SQL
@@ -275,10 +319,8 @@ class WeiboMonitor(
                 else:
                     await self.push_notification(new_data, diff)
         else:
-            await self._save_post_images(new_data)
-            await self._save_retweeted_images(new_data)
-            await self._save_video_cover(new_data)
-            await self._save_retweeted_video_cover(new_data)
+            await retries.cancel(uid)
+            await self._save_new_media(new_data)
 
             # 新用户插入
             sql = INSERT_SQL

@@ -1,7 +1,9 @@
 """下载和解码分别限流，线程完成文件操作后才能清理临时目录。"""
 
 import asyncio
+import logging
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import Context
 from pathlib import Path
 
 from PIL import Image
@@ -77,3 +79,56 @@ class MediaBudget:
             await media_io(_install, data, temporary, destination)
             self.used += len(data)
             return True
+
+
+class MediaRetries:
+    """服务端单独处理缺失媒体。积压时由下一轮监控重新判断，避免缓存大量正文。"""
+
+    def __init__(self):
+        self.tasks: dict[str, asyncio.Task] = {}
+        self.slot = None
+
+    def start(self):
+        self.slot = asyncio.Semaphore(1)
+
+    async def cancel(self, key):
+        task = self.tasks.get(key)
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def stop(self):
+        self.slot = None
+        jobs = list(self.tasks.values())
+        for task in jobs:
+            task.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
+        self.tasks.clear()
+
+    def submit(self, key, operation):
+        slot = self.slot
+        if slot is None:
+            return False
+        if key in self.tasks or len(self.tasks) >= 32:
+            return True
+
+        async def run():
+            try:
+                async with slot, asyncio.timeout(120):
+                    await operation()
+            except Exception as exc:
+                logging.getLogger(__name__).warning(
+                    "媒体补偿失败，下轮重试 (%s)", type(exc).__name__
+                )
+
+        def done(task):
+            if self.tasks.get(key) is task:
+                del self.tasks[key]
+
+        task = asyncio.create_task(run(), name="weibo-media", context=Context())
+        self.tasks[key] = task
+        task.add_done_callback(done, context=Context())
+        return True
+
+
+retries = MediaRetries()
