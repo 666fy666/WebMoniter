@@ -68,6 +68,18 @@ class BaseMonitor(ABC):
         if self.push is None:
             self.logger.warning("未配置任何推送通道，推送功能将不可用")
 
+    async def read_targets(self, sql: str, key: str, targets) -> list[tuple]:
+        """表和列来自平台常量，仅将目标作为绑定参数。"""
+        ids = list(dict.fromkeys(targets))
+        rows = []
+        for start in range(0, len(ids), 500):
+            params = {f"id{i}": value for i, value in enumerate(ids[start : start + 500])}
+            placeholders = ",".join(f":{name}" for name in params)
+            rows.extend(
+                await self.db.execute_query(f"{sql} WHERE {key} IN ({placeholders})", params)
+            )
+        return rows
+
     async def save_snapshot(self, sql: str, params: dict) -> bool:
         change = current_change.get()
         if change and change.destinations:

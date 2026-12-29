@@ -35,3 +35,21 @@ async def test_target_failures_reach_history(monkeypatch, tmp_path, successes, s
         assert row["duration_ms"] >= 0
     finally:
         await service.stop()
+
+
+@pytest.mark.asyncio
+async def test_bilibili_batches_and_falls_back_for_missing_uid(monkeypatch):
+    from src.monitors.bilibili_monitor import BilibiliMonitor
+
+    cfg = AppConfig(bilibili_uids="1,2,3", bilibili_concurrency=10)
+    monkeypatch.setattr("src.monitors.bilibili_monitor.get_config", lambda **kw: cfg)
+    monitor = BilibiliMonitor(cfg)
+    monitor._get_buvid3 = AsyncMock()
+    monitor.query_dynamic = AsyncMock()
+    monitor._live_batch = AsyncMock(
+        side_effect=[{"1": {"live_status": 0}, "3": {"live_status": 1}}, {"2": {"live_status": 1}}]
+    )
+    monitor.db = AsyncMock()
+    result = await monitor.run()
+    assert result.succeeded == 3
+    assert [c.args[0] for c in monitor._live_batch.await_args_list] == [["1", "2", "3"], ["2"]]

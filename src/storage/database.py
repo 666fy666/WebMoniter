@@ -973,6 +973,7 @@ async def close_shared_connection():
     """关闭共享数据库连接（程序退出时调用）"""
     global _shared_connection, _connection_ref_count, _mysql_pool, _mysql_settings
     global _maintenance_task, _active_backend, _mysql_reachable, _sync_state
+    global _database_operation_lock, _maintenance_stop
     global _sqlite_healthy, _mirror_degraded, _last_sync_at, _status_message
 
     _maintenance_stop.set()
@@ -1011,3 +1012,7 @@ async def close_shared_connection():
                     db._conn = None
                 _active_shared_databases.clear()
                 _connection_ref_count = 0
+
+    # 关闭后下一次初始化可能运行在不同的 asyncio 事件循环中。
+    _database_operation_lock = asyncio.Lock()
+    _maintenance_stop = asyncio.Event()

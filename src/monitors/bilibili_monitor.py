@@ -32,6 +32,8 @@ class BilibiliMonitor(BaseMonitor):
         self._is_first_time_dynamic: bool = False
         self._is_first_time_live: bool = False
         self._buvid3: str | None = None
+        self._next_request = 0.0
+        self._rate_lock = asyncio.Lock()
 
     async def initialize(self):
         await super().initialize()
@@ -55,11 +57,11 @@ class BilibiliMonitor(BaseMonitor):
     async def load_old_info(self):
         try:
             # 动态
-            sql = "SELECT uid, uname, dynamic_id, dynamic_text FROM bilibili_dynamic"
-            results = await self.db.execute_query(sql)
+            sql = "SELECT uid, dynamic_id FROM bilibili_dynamic"
+            results = await self.read_targets(sql, "uid", self.bilibili_config.uids)
             self.old_dynamic_dict = {}
             for row in results:
-                uid, _, dynamic_id, _ = row[0], row[1], row[2], row[3]
+                uid, dynamic_id = row
                 self.old_dynamic_dict[uid] = deque(maxlen=DEQUE_LEN)
                 if dynamic_id:
                     self.old_dynamic_dict[uid].append(dynamic_id)
@@ -67,7 +69,7 @@ class BilibiliMonitor(BaseMonitor):
 
             # 直播
             sql = "SELECT uid, uname, room_id, is_live FROM bilibili_live"
-            results = await self.db.execute_query(sql)
+            results = await self.read_targets(sql, "uid", self.bilibili_config.uids)
             self.old_live_dict = {row[0]: row for row in results}
             self._is_first_time_live = len(self.old_live_dict) == 0
         except Exception as e:
@@ -76,8 +78,9 @@ class BilibiliMonitor(BaseMonitor):
 
     async def _get_buvid3(self) -> str | None:
         """获取 buvid3（可选）"""
-        if self._buvid3:
+        if self._buvid3 is not None:
             return self._buvid3
+        self._buvid3 = ""
         try:
             session = await self._get_session()
             url = "https://api.bilibili.com/x/frontend/finger/spi"
@@ -251,16 +254,17 @@ class BilibiliMonitor(BaseMonitor):
             self.logger.error(f"推送失败: {e}")
             raise
 
-    @snapshot
-    async def query_live(self, uid: str):
-        """查询直播状态"""
+    async def _live_batch(self, uids):
+        """批量失败时由调用方逐个回退，缺失 UID 不推断为下播。"""
         session = await self._get_session()
         url = "https://api.live.bilibili.com/room/v1/Room/get_status_info_by_uids"
         headers = {"Content-Type": "application/json"}
         if self.bilibili_config.cookie:
             headers["Cookie"] = self.bilibili_config.cookie
 
-        async with session.post(url, headers=headers, json={"uids": [int(uid)]}) as resp:
+        async with session.post(
+            url, headers=headers, json={"uids": [int(uid) for uid in uids]}
+        ) as resp:
             if resp.status != 200:
                 raise ValueError(f"B站直播请求失败: {resp.status}")
             data = await resp.json()
@@ -268,10 +272,17 @@ class BilibiliMonitor(BaseMonitor):
         if data.get("code") != 0:
             raise ValueError(f"B站直播返回错误: {data.get('message', '')}")
 
-        live_list = data.get("data") or {}
-        if uid not in live_list:
-            return
-        item = live_list[uid]
+        rows = data.get("data") or {}
+        if not isinstance(rows, dict):
+            raise ValueError("B站直播数据格式异常")
+        return rows
+
+    @snapshot
+    async def query_live(self, uid: str, item=None):
+        if item is None:
+            item = (await self._live_batch([uid])).get(uid)
+        if not isinstance(item, dict) or item.get("live_status") not in (0, 1, 2):
+            raise ValueError("B站直播状态缺失")
         uname = item.get("uname", "未知")
         live_status = item.get("live_status", 0)
         room_id = item.get("room_id", "")
@@ -376,25 +387,48 @@ class BilibiliMonitor(BaseMonitor):
 
         semaphore = asyncio.Semaphore(self.bilibili_config.concurrency)
 
-        async def process_uid(uid: str):
+        async def pace():
+            async with self._rate_lock:
+                await asyncio.sleep(max(0, self._next_request - time.monotonic()))
+                self._next_request = time.monotonic() + 1 / self.bilibili_config.concurrency
+
+        async def process_uid(uid, live, allow_fallback):
+            errors = []
+            await pace()
             async with semaphore:
-                errors = []
                 try:
                     await self.query_dynamic(uid)
-                except Exception as e:
-                    errors.append(f"动态:{e}")
-                await asyncio.sleep(1)
-                try:
-                    await self.query_live(uid)
-                except Exception as e:
-                    errors.append(f"直播:{e}")
-                if errors:
-                    self.logger.warning(f"UID {uid}: {' '.join(errors)}")
+                except Exception as exc:
+                    errors.append(f"动态:{type(exc).__name__}")
+            try:
+                if uid not in live:
+                    if not allow_fallback:
+                        raise ValueError("直播状态缺失")
+                    await pace()
+                async with semaphore:
+                    await self.query_live(uid, live.get(uid))
+            except Exception as exc:
+                errors.append(f"直播:{type(exc).__name__}")
+            if errors:
+                self.logger.warning("UID %s: %s", uid, " ".join(errors))
+            return not errors
 
-                return not errors
-
-        tasks = [process_uid(uid) for uid in self.bilibili_config.uids]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        uids = list(dict.fromkeys(self.bilibili_config.uids))
+        results = []
+        await self._get_buvid3()
+        for start in range(0, len(uids), 20):
+            batch = uids[start : start + 20]
+            await pace()
+            try:
+                live = await self._live_batch(batch)
+            except (ValueError, aiohttp.ClientError, TimeoutError):
+                live = {}
+            results.extend(
+                await asyncio.gather(
+                    *(process_uid(uid, live, len(batch) > 1) for uid in batch),
+                    return_exceptions=True,
+                )
+            )
         self.logger.debug("执行完成 %s", self.monitor_name)
         return TaskResult.targets(results)
 

@@ -94,13 +94,15 @@ class WeiboMonitor(BaseMonitor):
         """从数据库加载旧信息"""
         try:
             sql = (
-                "SELECT UID, 用户名, 认证信息, 简介, 粉丝数, 微博数, 文本, mid, 图片, "
+                "SELECT UID, NULL, NULL, NULL, NULL, 微博数, 文本, mid, 图片, "
                 "转发微博, 正文结构, 标签, 内容类型, 视频封面 FROM weibo"
             )
-            results = await self.db.execute_query(sql)
+            results = await self.read_targets(sql, "UID", self.weibo_config.uids)
             self.old_data_dict = {row[0]: row for row in results}
             # 检查是否是首次创建数据库（表为空）
-            self._is_first_time = len(self.old_data_dict) == 0
+            self._is_first_time = not results and not await self.db.execute_query(
+                "SELECT 1 FROM weibo LIMIT 1"
+            )
         except Exception as e:
             self.logger.error(f"加载旧数据失败: {e}")
             raise

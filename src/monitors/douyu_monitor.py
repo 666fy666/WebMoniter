@@ -47,9 +47,11 @@ class DouyuMonitor(BaseMonitor):
     async def load_old_info(self):
         try:
             sql = "SELECT room, name, is_live FROM douyu"
-            results = await self.db.execute_query(sql)
+            results = await self.read_targets(sql, "room", self.douyu_config.rooms)
             self.old_data_dict = {row[0]: row for row in results}
-            self._is_first_time = len(self.old_data_dict) == 0
+            self._is_first_time = not results and not await self.db.execute_query(
+                "SELECT 1 FROM douyu LIMIT 1"
+            )
         except Exception as e:
             self.logger.error(f"加载旧数据失败: {e}")
             raise

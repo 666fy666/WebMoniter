@@ -66,10 +66,12 @@ class HuyaMonitor(BaseMonitor):
         """从数据库加载旧信息"""
         try:
             sql = "SELECT room, name, is_live FROM huya"
-            results = await self.db.execute_query(sql)
+            results = await self.read_targets(sql, "room", self.huya_config.rooms)
             self.old_data_dict = {row[0]: row for row in results}
             # 检查是否是首次创建数据库（表为空）
-            self._is_first_time = len(self.old_data_dict) == 0
+            self._is_first_time = not results and not await self.db.execute_query(
+                "SELECT 1 FROM huya LIMIT 1"
+            )
         except Exception as e:
             self.logger.error(f"加载旧数据失败: {e}")
             raise

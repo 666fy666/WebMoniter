@@ -394,3 +394,25 @@ async def test_outbox_per_channel_retries_and_atomic_save(database, monkeypatch)
     assert await database.execute_query(
         "SELECT COUNT(*) FROM notification_outbox WHERE state='sent'"
     ) == [(2,)]
+
+
+@pytest.mark.asyncio
+async def test_unchanged_rooms_use_one_batch_and_no_writes(database, monkeypatch):
+    cfg = AppConfig(kuaishou_enable=True, kuaishou_targets="alice,bob")
+    monkeypatch.setattr(module, "get_config", lambda **kwargs: cfg)
+    monitor = KuaishouMonitor(cfg)
+    monitor.db = database
+
+    async def info(uid):
+        return dict(principal_id=uid, name=uid, is_live="1")
+
+    monitor.get_info = info
+    await monitor.run()
+    database.execute_update = AsyncMock(wraps=database.execute_update)
+    database.execute_query = AsyncMock(wraps=database.execute_query)
+    result = await monitor.run()
+    assert result.succeeded == 2
+    database.execute_update.assert_not_awaited()
+    assert (
+        sum("FROM kuaishou WHERE" in c.args[0] for c in database.execute_query.await_args_list) == 1
+    )

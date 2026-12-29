@@ -130,19 +130,28 @@ class KuaishouMonitor(BaseMonitor):
             html = await resp.text()
         return parse_live_page(html, principal_id)
 
+    async def _read_rooms(self, ids):
+        rows = await self.read_targets(
+            "SELECT principal_id,name,is_live FROM kuaishou", "principal_id", ids
+        )
+        return {row[0]: row for row in rows}
+
     @snapshot
     async def process_room(self, principal_id: str) -> None:
         data = await self.get_info(principal_id)
-        rows = await self.db.execute_query(
-            "SELECT is_live FROM kuaishou WHERE principal_id=%(pk)s", {"pk": principal_id}
-        )
-        if not rows:
+        cache = getattr(self, "_rooms", None)
+        if cache is None:
+            cache = await self._read_rooms([principal_id])
+        old = cache.get(principal_id)
+        if old is None:
             await self.save_snapshot(
                 "INSERT INTO kuaishou (principal_id, name, is_live) VALUES (%(principal_id)s, %(name)s, %(is_live)s)",
                 data,
             )
             return
-        changed = rows[0][0] != data["is_live"]
+        changed = old[2] != data["is_live"]
+        if not changed and old[1] == data["name"]:
+            return
         saved = await self.save_snapshot(
             "UPDATE kuaishou SET name=%(name)s, is_live=%(is_live)s WHERE principal_id=%(principal_id)s",
             data,
@@ -162,8 +171,8 @@ class KuaishouMonitor(BaseMonitor):
         if not self.config.kuaishou_enable:
             return TASK_SKIPPED
         cfg = self.config.get_kuaishou_config()
-        await prune_targets(self.db, cfg.targets)
         if self.skip_if_no_targets(cfg.targets, "快手主播"):
+            await prune_targets(self.db, cfg.targets)
             return TASK_SKIPPED
         rows = await self.db.execute_query(
             "SELECT target_key, target, principal_id FROM kuaishou_targets"
@@ -191,6 +200,7 @@ class KuaishouMonitor(BaseMonitor):
                 self.logger.warning(
                     "快手目标 %s 解析失败，请检查链接或改用网页版主页", target_key(target)[:8]
                 )
+        self._rooms = await self._read_rooms(principals)
         semaphore = asyncio.Semaphore(cfg.concurrency)
 
         async def process(principal):
@@ -213,6 +223,7 @@ class KuaishouMonitor(BaseMonitor):
         results = await asyncio.gather(
             *(process(principal) for principal in sorted(principals)), return_exceptions=True
         )
+        self._rooms = None
         # 请求期间配置可能已删除目标，不能用轮询开始时的旧列表重新保留记录。
         await prune_targets(self.db, get_config(reload=False).get_kuaishou_config().targets)
         return TaskResult.targets(results, unresolved=unresolved)

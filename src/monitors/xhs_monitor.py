@@ -90,9 +90,11 @@ class XhsMonitor(BaseMonitor):
     async def load_old_info(self):
         try:
             sql = "SELECT profile_id, user_name, latest_note_title, note_id FROM xhs"
-            results = await self.db.execute_query(sql)
+            results = await self.read_targets(sql, "profile_id", self.xhs_config.profile_ids)
             self.old_data_dict = {row[0]: row for row in results}
-            self._is_first_time = len(self.old_data_dict) == 0
+            self._is_first_time = not results and not await self.db.execute_query(
+                "SELECT 1 FROM xhs LIMIT 1"
+            )
         except Exception as e:
             self.logger.error(f"加载旧数据失败: {e}")
             raise
