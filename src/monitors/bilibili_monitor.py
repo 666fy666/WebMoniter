@@ -11,6 +11,7 @@ from aiohttp import ClientSession, ClientTimeout
 from src.jobs.registry import register_monitor
 from src.jobs.task_outcome import TASK_SKIPPED, TaskResult
 from src.monitors.base import BaseMonitor
+from src.services.notifications import snapshot
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours
 
 BILIBILI_USER_AGENT = (
@@ -89,6 +90,7 @@ class BilibiliMonitor(BaseMonitor):
             self.logger.debug(f"获取 buvid3 失败: {e}")
         return None
 
+    @snapshot
     async def query_dynamic(self, uid: str):
         """查询动态"""
         session = await self._get_session()
@@ -140,7 +142,7 @@ class BilibiliMonitor(BaseMonitor):
                 "INSERT OR REPLACE INTO bilibili_dynamic "
                 "(uid, uname, dynamic_id, dynamic_text) VALUES (%(uid)s, %(uname)s, %(dynamic_id)s, %(dynamic_text)s)"
             )
-            await self.db.execute_update(
+            await self.save_snapshot(
                 sql,
                 {
                     "uid": uid,
@@ -167,7 +169,7 @@ class BilibiliMonitor(BaseMonitor):
         dynamic_type = item.get("type", "")
         if dynamic_type not in allow_types:
             self.logger.debug(f"【B站-{uname}】动态类型 {dynamic_type} 跳过推送")
-            updated = await self.db.execute_update(
+            updated = await self.save_snapshot(
                 "UPDATE bilibili_dynamic SET dynamic_id=%(dynamic_id)s WHERE uid=%(uid)s",
                 {"uid": uid, "dynamic_id": dynamic_id},
             )
@@ -211,7 +213,7 @@ class BilibiliMonitor(BaseMonitor):
             "UPDATE bilibili_dynamic SET uname=%(uname)s, dynamic_id=%(dynamic_id)s, dynamic_text=%(dynamic_text)s "
             "WHERE uid=%(uid)s"
         )
-        await self.db.execute_update(
+        await self.save_snapshot(
             sql,
             {
                 "uid": uid,
@@ -247,7 +249,9 @@ class BilibiliMonitor(BaseMonitor):
             )
         except Exception as e:
             self.logger.error(f"推送失败: {e}")
+            raise
 
+    @snapshot
     async def query_live(self, uid: str):
         """查询直播状态"""
         session = await self._get_session()
@@ -281,7 +285,7 @@ class BilibiliMonitor(BaseMonitor):
                 "INSERT OR REPLACE INTO bilibili_live (uid, uname, room_id, is_live) "
                 "VALUES (%(uid)s, %(uname)s, %(room_id)s, %(is_live)s)"
             )
-            await self.db.execute_update(
+            await self.save_snapshot(
                 sql,
                 {
                     "uid": uid,
@@ -303,7 +307,7 @@ class BilibiliMonitor(BaseMonitor):
             "UPDATE bilibili_live SET uname=%(uname)s, room_id=%(room_id)s, is_live=%(is_live)s "
             "WHERE uid=%(uid)s"
         )
-        await self.db.execute_update(
+        await self.save_snapshot(
             sql,
             {
                 "uid": uid,
@@ -347,6 +351,7 @@ class BilibiliMonitor(BaseMonitor):
             )
         except Exception as e:
             self.logger.error(f"推送失败: {e}")
+            raise
 
     @property
     def platform_name(self) -> str:

@@ -25,6 +25,17 @@ class TableSpec:
 
 
 TABLE_SPECS: dict[str, TableSpec] = {
+    "notification_outbox": TableSpec(
+        "notification_outbox",
+        "event_id",
+        ("event_id", "platform", "target", "channel", "payload", "attempts", "due", "state"),
+        """CREATE TABLE IF NOT EXISTS notification_outbox (
+            event_id CHAR(64) PRIMARY KEY, platform VARCHAR(32) NOT NULL,
+            target TEXT NOT NULL, channel TEXT NOT NULL, payload LONGTEXT NOT NULL,
+            attempts INT NOT NULL, due DOUBLE NOT NULL, state VARCHAR(12) NOT NULL,
+            INDEX delivery_due (state,due)
+        ) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin""",
+    ),
     "weibo": TableSpec(
         "weibo",
         "UID",
@@ -374,12 +385,27 @@ async def mysql_query(pool: aiomysql.Pool, sql: str, params: dict | None = None)
             return list(await cursor.fetchall())
 
 
-async def mysql_update(pool: aiomysql.Pool, sql: str, params: dict | None = None) -> None:
+NOTIFY_INSERT = """INSERT INTO notification_outbox
+    (event_id,platform,target,channel,payload,attempts,due,state)
+    VALUES (:event_id,:platform,:target,:channel,:payload,0,:due,'pending')"""
+
+
+async def mysql_update(
+    pool: aiomysql.Pool, sql: str, params: dict | None = None, notifications: tuple = ()
+) -> None:
     converted_sql = convert_mysql_sql(sql)
     async with pool.acquire() as conn:
         try:
             async with conn.cursor() as cursor:
                 await cursor.execute(converted_sql, select_mysql_params(converted_sql, params))
+                if notifications:
+                    if not cursor.rowcount:
+                        raise RuntimeError("监控快照未写入")
+                    await cursor.executemany(
+                        convert_mysql_sql(NOTIFY_INSERT)
+                        + " ON DUPLICATE KEY UPDATE event_id=event_id",
+                        notifications,
+                    )
             await conn.commit()
         except BaseException:
             await _rollback_if_open(conn)

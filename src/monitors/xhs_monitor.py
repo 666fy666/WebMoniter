@@ -10,6 +10,7 @@ from aiohttp import ClientSession, ClientTimeout
 
 from src.jobs.task_outcome import TASK_SKIPPED, TaskResult
 from src.monitors.base import BaseMonitor
+from src.services.notifications import snapshot
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours
 
 XHS_USER_AGENT = (
@@ -184,6 +185,7 @@ class XhsMonitor(BaseMonitor):
         new_title = (data.get("latest_note_title") or "").strip()
         return new_title != old_title
 
+    @snapshot
     async def process_user(self, profile_id: str):
         try:
             new_data = await self.get_info(profile_id)
@@ -201,7 +203,7 @@ class XhsMonitor(BaseMonitor):
                 "UPDATE xhs SET user_name=%(user_name)s, latest_note_title=%(latest_note_title)s, "
                 "note_id=%(note_id)s WHERE profile_id=%(profile_id)s"
             )
-            await self.db.execute_update(sql, new_data)
+            await self.save_snapshot(sql, new_data)
 
             self.logger.info(f"{new_data['user_name']} 发布了新笔记📕")
             await self.push_notification(new_data)
@@ -210,7 +212,7 @@ class XhsMonitor(BaseMonitor):
                 "INSERT INTO xhs (profile_id, user_name, latest_note_title, note_id) "
                 "VALUES (%(profile_id)s, %(user_name)s, %(latest_note_title)s, %(note_id)s)"
             )
-            await self.db.execute_insert(sql, new_data)
+            await self.save_snapshot(sql, new_data)
 
             if self._is_first_time:
                 self.logger.info(f"{new_data['user_name']} 新收录（首次创建数据库，跳过推送）")
@@ -249,6 +251,7 @@ class XhsMonitor(BaseMonitor):
             )
         except Exception as e:
             self.logger.error(f"推送失败: {e}")
+            raise
 
     @property
     def platform_name(self) -> str:

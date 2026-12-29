@@ -11,6 +11,7 @@ from aiohttp import ClientSession, ClientTimeout
 from src.core.http import fetch_hitokoto_quote
 from src.jobs.task_outcome import TASK_SKIPPED, TaskResult
 from src.monitors.base import BaseMonitor
+from src.services.notifications import snapshot
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours
 
 DOUYU_USER_AGENT = (
@@ -90,6 +91,7 @@ class DouyuMonitor(BaseMonitor):
             return 1 if data["is_live"] == "1" else 0
         return 2
 
+    @snapshot
     async def process_room(self, room_id: str):
         try:
             data = await self.get_info(room_id)
@@ -105,7 +107,7 @@ class DouyuMonitor(BaseMonitor):
                 self.logger.debug(f"{data['name']} 最近直播状态没变化🐟")
             else:
                 sql = "UPDATE douyu SET name=%(name)s, is_live=%(is_live)s WHERE room=%(room)s"
-                await self.db.execute_update(sql, data)
+                await self.save_snapshot(sql, data)
 
                 status_msg = "开播啦🐟🐟🐟" if res == 1 else "下播了💤💤💤"
                 self.logger.info(f"{data['name']} {status_msg}")
@@ -113,7 +115,7 @@ class DouyuMonitor(BaseMonitor):
                 await self.push_notification(data, res)
         else:
             sql = "INSERT INTO douyu (room, name, is_live) VALUES (%(room)s, %(name)s, %(is_live)s)"
-            await self.db.execute_insert(sql, data)
+            await self.save_snapshot(sql, data)
 
             if self._is_first_time:
                 self.logger.info(f"新录入主播: {data['name']}（首次创建数据库，跳过推送）")
@@ -150,6 +152,7 @@ class DouyuMonitor(BaseMonitor):
             )
         except Exception as e:
             self.logger.error(f"推送失败: {e}")
+            raise
 
     @property
     def platform_name(self) -> str:

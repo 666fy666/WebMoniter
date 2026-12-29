@@ -12,6 +12,7 @@ from aiohttp import ClientSession, ClientTimeout
 from src.core.http import fetch_hitokoto_quote
 from src.jobs.task_outcome import TASK_SKIPPED, TaskResult
 from src.monitors.base import BaseMonitor, CookieExpiredError
+from src.services.notifications import snapshot
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours
 
 # 硬编码的 User-Agent
@@ -131,6 +132,7 @@ class HuyaMonitor(BaseMonitor):
             return 1 if data["is_live"] == "1" else 0
         return 2
 
+    @snapshot
     async def process_room(self, room_id: str):
         """处理单个房间"""
         try:
@@ -158,7 +160,7 @@ class HuyaMonitor(BaseMonitor):
                     "room_pic=%(room_pic)s, avatar_url=%(avatar_url)s "
                     "WHERE room=%(room)s"
                 )
-                await self.db.execute_update(sql, data)
+                await self.save_snapshot(sql, data)
 
                 status_msg = "开播啦🐯🐯🐯" if res == 1 else "下播了🐟🐟🐟"
                 self.logger.info(f"{data['name']} {status_msg}")
@@ -170,7 +172,7 @@ class HuyaMonitor(BaseMonitor):
                 "INSERT INTO huya (room, name, is_live, room_pic, avatar_url) "
                 "VALUES (%(room)s, %(name)s, %(is_live)s, %(room_pic)s, %(avatar_url)s)"
             )
-            await self.db.execute_insert(sql, data)
+            await self.save_snapshot(sql, data)
 
             if self._is_first_time:
                 self.logger.info(f"新录入主播: {data['name']}（首次创建数据库，跳过推送）")
@@ -220,6 +222,7 @@ class HuyaMonitor(BaseMonitor):
             )
         except Exception as e:
             self.logger.error(f"推送失败: {e}")
+            raise
 
     async def push_cookie_expired_notification(self):
         """发送Cookie失效提醒"""

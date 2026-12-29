@@ -17,6 +17,7 @@ from src.monitors.kuaishou_targets import (
     prune_targets,
     target_key,
 )
+from src.services.notifications import snapshot
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours
 
 _USER_AGENT = (
@@ -129,19 +130,20 @@ class KuaishouMonitor(BaseMonitor):
             html = await resp.text()
         return parse_live_page(html, principal_id)
 
+    @snapshot
     async def process_room(self, principal_id: str) -> None:
         data = await self.get_info(principal_id)
         rows = await self.db.execute_query(
             "SELECT is_live FROM kuaishou WHERE principal_id=%(pk)s", {"pk": principal_id}
         )
         if not rows:
-            await self.db.execute_insert(
+            await self.save_snapshot(
                 "INSERT INTO kuaishou (principal_id, name, is_live) VALUES (%(principal_id)s, %(name)s, %(is_live)s)",
                 data,
             )
             return
         changed = rows[0][0] != data["is_live"]
-        saved = await self.db.execute_update(
+        saved = await self.save_snapshot(
             "UPDATE kuaishou SET name=%(name)s, is_live=%(is_live)s WHERE principal_id=%(principal_id)s",
             data,
         )
@@ -173,7 +175,7 @@ class KuaishouMonitor(BaseMonitor):
             try:
                 principal = cached.get(target) or await self.resolve_target(target)
                 if target not in cached:
-                    await self.db.execute_insert(
+                    saved = await self.db.execute_insert(
                         "INSERT INTO kuaishou_targets (target_key, target, principal_id) VALUES (%(target_key)s, %(target)s, %(principal_id)s)",
                         {
                             "target_key": target_key(target),
@@ -181,6 +183,8 @@ class KuaishouMonitor(BaseMonitor):
                             "principal_id": principal,
                         },
                     )
+                    if not saved:
+                        raise ValueError("快手目标保存失败")
                 principals.add(principal)
             except (ValueError, aiohttp.ClientError, TimeoutError):
                 unresolved += 1

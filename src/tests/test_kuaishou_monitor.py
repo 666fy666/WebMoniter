@@ -342,3 +342,55 @@ async def test_new_tables_upgrade_and_offline_outbox(tmp_path):
             )
         events = await db_module._load_outbox(conn)
         assert [event["operation"] for event in events] == ["upsert", "delete", "upsert", "delete"]
+
+
+@pytest.mark.asyncio
+async def test_outbox_per_channel_retries_and_atomic_save(database, monkeypatch):
+    from src.services import notifications
+
+    config = AppConfig(
+        push_channel_list=[
+            {"type": "demo", "name": name, "token": "private"} for name in ["ok", "bad"]
+        ]
+    )
+    monitor = KuaishouMonitor(config)
+    monitor.db = database
+    monitor.get_info = AsyncMock(
+        return_value={"principal_id": "alice", "name": "主播", "is_live": "0"}
+    )
+    await monitor.process_room("alice")
+    monitor.get_info.return_value["is_live"] = "1"
+    await database.execute_update(
+        "CREATE TRIGGER fail_outbox BEFORE INSERT ON notification_outbox BEGIN SELECT RAISE(ABORT,'fail'); END"
+    )
+    with pytest.raises(RuntimeError):
+        await monitor.process_room("alice")
+    assert await database.execute_query("SELECT is_live FROM kuaishou") == [("0",)]
+    await database.execute_update("DROP TRIGGER fail_outbox")
+    await monitor.process_room("alice")
+    calls = []
+
+    async def build(destinations, *args):
+        name = destinations[0]["name"]
+        calls.append(name)
+        manager = AsyncMock()
+        manager.send_news.return_value = {
+            "results": {name: True},
+            "errors": ["error"] if name == "bad" and calls.count("bad") == 1 else [],
+        }
+        return manager
+
+    monkeypatch.setattr(notifications, "build_push_manager", build)
+    await notifications.drain(database, config)
+    rows = await database.execute_query(
+        "SELECT state,payload FROM notification_outbox ORDER BY state"
+    )
+    assert [r[0] for r in rows] == ["pending", "sent"] and "private" not in rows[0][1]
+    await notifications.drain(database, config)
+    assert len(calls) == 2
+    await database.execute_update("UPDATE notification_outbox SET due=0 WHERE state='pending'")
+    await notifications.drain(database, config)
+    assert calls.count("ok") == 1 and calls.count("bad") == 2
+    assert await database.execute_query(
+        "SELECT COUNT(*) FROM notification_outbox WHERE state='sent'"
+    ) == [(2,)]

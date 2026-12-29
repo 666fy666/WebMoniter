@@ -14,6 +14,7 @@ import aiosqlite
 
 from src.core.paths import DB_PATH
 from src.storage.mysql_backend import (
+    NOTIFY_INSERT,
     SYNC_BATCH_SIZE,
     TABLE_SPECS,
     MySQLSettings,
@@ -276,6 +277,14 @@ class AsyncDatabase:
         """
         )
 
+        await conn.execute("""CREATE TABLE IF NOT EXISTS notification_outbox (
+            event_id TEXT PRIMARY KEY, platform TEXT NOT NULL, target TEXT NOT NULL,
+            channel TEXT NOT NULL, payload TEXT NOT NULL, attempts INTEGER NOT NULL,
+            due REAL NOT NULL, state TEXT NOT NULL)""")
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS delivery_due ON notification_outbox(state,due)"
+        )
+
         # MySQL 故障期间的本地变更日志，只存在 SQLite，不参与主备表同步。
         await conn.execute(
             """
@@ -423,7 +432,9 @@ class AsyncDatabase:
             _logger.error("数据库查询失败: %s\nSQL: %s", e, sqlite_sql)
             raise
 
-    async def execute_update(self, sql: str, params: dict | None = None) -> bool:
+    async def execute_update(
+        self, sql: str, params: dict | None = None, *, notifications: tuple = ()
+    ) -> bool:
         """写入权威后端并维护 SQLite 镜像。"""
         sqlite_sql = self._convert_sql(sql)
         await self._ensure_connection()
@@ -432,14 +443,14 @@ class AsyncDatabase:
             async with _database_operation_lock:
                 if _active_backend == "mysql" and _mysql_pool is not None:
                     try:
-                        await mysql_update(_mysql_pool, sql, params)
+                        await mysql_update(_mysql_pool, sql, params, notifications)
                     except Exception as exc:
                         if not is_mysql_connection_error(exc):
                             raise
                         await _activate_sqlite_fallback_locked("MySQL 连接中断，已回退 SQLite")
                     else:
                         try:
-                            await _sqlite_update(self._conn, sqlite_sql, params)
+                            await _sqlite_update(self._conn, sqlite_sql, params, notifications)
                             _set_sqlite_health(True)
                         except Exception as mirror_error:
                             _mark_mirror_degraded(mirror_error)
@@ -447,9 +458,9 @@ class AsyncDatabase:
 
                 journal = bool(_mysql_settings and _mysql_settings.configured)
                 if journal:
-                    await _sqlite_update_with_outbox(self._conn, sqlite_sql, params)
+                    await _sqlite_update_with_outbox(self._conn, sqlite_sql, params, notifications)
                 else:
-                    await _sqlite_update(self._conn, sqlite_sql, params)
+                    await _sqlite_update(self._conn, sqlite_sql, params, notifications)
                 _set_sqlite_health(True)
                 return True
         except Exception as e:
@@ -526,9 +537,16 @@ async def _sqlite_update(
     conn: aiosqlite.Connection,
     sql: str,
     params: dict | None = None,
+    notifications: tuple = (),
 ) -> None:
     try:
-        await conn.execute(sql, params)
+        cursor = await conn.execute(sql, params)
+        if notifications:
+            if not cursor.rowcount:
+                raise RuntimeError("监控快照未写入")
+            await conn.executemany(
+                NOTIFY_INSERT + " ON CONFLICT(event_id) DO NOTHING", notifications
+            )
         await conn.commit()
     except BaseException:
         await conn.rollback()
@@ -547,8 +565,21 @@ async def _sqlite_update_with_outbox(
     conn: aiosqlite.Connection,
     sql: str,
     params: dict | None,
+    notifications: tuple = (),
 ) -> None:
     """原子写入 SQLite 业务表和 MySQL 离线日志。"""
+    try:
+        await conn.execute("BEGIN IMMEDIATE")
+        await _journal_write(conn, sql, params, require_change=bool(notifications))
+        for event in notifications:
+            await _journal_write(conn, NOTIFY_INSERT + " ON CONFLICT(event_id) DO NOTHING", event)
+        await conn.commit()
+    except BaseException:
+        await conn.rollback()
+        raise
+
+
+async def _journal_write(conn, sql, params, *, require_change=False):
     table_name = _table_from_write_sql(sql)
     if table_name is None:
         raise ValueError("MySQL 回退模式不支持未登记的数据表写入")
@@ -561,52 +592,48 @@ async def _sqlite_update_with_outbox(
     if not is_clear and pk_value_raw is None:
         raise ValueError(f"MySQL 回退模式写入 {table_name} 时缺少主键参数 {spec.primary_key}")
 
-    try:
-        await conn.execute("BEGIN IMMEDIATE")
-        await conn.execute(sql, params)
-        if is_clear:
-            operation = "clear"
-            pk_value = None
+    cursor = await conn.execute(sql, params)
+    if not cursor.rowcount and table_name == "notification_outbox":
+        return
+    if require_change and not cursor.rowcount:
+        raise RuntimeError("监控快照未写入")
+    if is_clear:
+        operation = "clear"
+        pk_value = None
+        row_data = None
+    else:
+        pk_value = str(pk_value_raw)
+        if is_delete:
+            operation = "delete"
             row_data = None
         else:
-            pk_value = str(pk_value_raw)
-            if is_delete:
-                operation = "delete"
-                row_data = None
-            else:
-                quoted_columns = ", ".join(f'"{column}"' for column in spec.columns)
-                async with conn.execute(
-                    f'SELECT {quoted_columns} FROM "{table_name}" WHERE "{spec.primary_key}"=:pk',
-                    {"pk": pk_value},
-                ) as cursor:
-                    row = await cursor.fetchone()
-                if row is None:
-                    raise RuntimeError(
-                        f"写入 {table_name} 后未找到主键 {spec.primary_key}={pk_value}"
-                    )
-                operation = "upsert"
-                row_data = json.dumps(
-                    dict(zip(spec.columns, tuple(row), strict=True)),
-                    ensure_ascii=False,
-                )
-        await conn.execute(
-            """
-            INSERT INTO mysql_sync_outbox
-                (table_name, pk_value, operation, row_data, created_at)
-            VALUES (:table_name, :pk_value, :operation, :row_data, :created_at)
-            """,
-            {
-                "table_name": table_name,
-                "pk_value": pk_value,
-                "operation": operation,
-                "row_data": row_data,
-                "created_at": datetime.now().isoformat(timespec="seconds"),
-            },
-        )
-        await conn.commit()
-    except BaseException:
-        await conn.rollback()
-        raise
+            quoted_columns = ", ".join(f'"{column}"' for column in spec.columns)
+            async with conn.execute(
+                f'SELECT {quoted_columns} FROM "{table_name}" WHERE "{spec.primary_key}"=:pk',
+                {"pk": pk_value},
+            ) as cursor:
+                row = await cursor.fetchone()
+            if row is None:
+                raise RuntimeError(f"写入 {table_name} 后未找到主键 {spec.primary_key}={pk_value}")
+            operation = "upsert"
+            row_data = json.dumps(
+                dict(zip(spec.columns, tuple(row), strict=True)),
+                ensure_ascii=False,
+            )
+    await conn.execute(
+        """
+        INSERT INTO mysql_sync_outbox
+            (table_name, pk_value, operation, row_data, created_at)
+        VALUES (:table_name, :pk_value, :operation, :row_data, :created_at)
+        """,
+        {
+            "table_name": table_name,
+            "pk_value": pk_value,
+            "operation": operation,
+            "row_data": row_data,
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+        },
+    )
 
 
 async def _fetch_sqlite_tables(

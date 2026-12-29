@@ -22,6 +22,7 @@ from src.core.weibo_http import WEIBO_DESKTOP_USER_AGENT
 from src.jobs.task_outcome import TASK_SKIPPED, TaskResult
 from src.monitors.base import BaseMonitor, CookieExpiredError
 from src.push_channel.rich_text import RichText, RichTextBuilder, RichTextSegment
+from src.services.notifications import snapshot
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours
 
 POST_IMAGE_TIMEOUT = ClientTimeout(total=180, sock_connect=20, sock_read=90)
@@ -2140,6 +2141,7 @@ class WeiboMonitor(BaseMonitor):
             selected = candidates[:diff]
         return list(reversed(selected)) or [data]
 
+    @snapshot
     async def process_user(self, uid: str):
         """处理单个用户"""
         old_info = self.old_data_dict.get(uid)
@@ -2302,7 +2304,7 @@ class WeiboMonitor(BaseMonitor):
                         "标签=%(标签)s, 内容类型=%(内容类型)s, 视频封面=%(视频封面)s, published_at=%(published_at)s "
                         "WHERE UID=%(UID)s"
                     )
-                    updated = await self.db.execute_update(sql, new_data)
+                    updated = await self.save_snapshot(sql, new_data)
                     if not updated:
                         self.logger.error("%s 微博数据补偿写入数据库失败", new_data["用户名"])
                         return False
@@ -2328,7 +2330,7 @@ class WeiboMonitor(BaseMonitor):
                     "标签=%(标签)s, 内容类型=%(内容类型)s, 视频封面=%(视频封面)s, published_at=%(published_at)s "
                     "WHERE UID=%(UID)s"
                 )
-                updated = await self.db.execute_update(sql, new_data)
+                updated = await self.save_snapshot(sql, new_data)
                 if not updated:
                     self.logger.error("更新 %s 微博数据失败，跳过推送", new_data["用户名"])
                     return False
@@ -2376,7 +2378,7 @@ class WeiboMonitor(BaseMonitor):
                 "%(微博数)s, %(文本)s, %(mid)s, %(图片)s, %(转发微博)s, %(正文结构)s, "
                 "%(标签)s, %(内容类型)s, %(视频封面)s, %(published_at)s)"
             )
-            inserted = await self.db.execute_insert(sql, new_data)
+            inserted = await self.save_snapshot(sql, new_data)
             if not inserted:
                 self.logger.error("插入 %s 微博数据失败，跳过推送", new_data["用户名"])
                 return False
@@ -2621,7 +2623,7 @@ class WeiboMonitor(BaseMonitor):
             )
             return
 
-        if not self.push:
+        if not self.push and not self.config.push_channel_list:
             return
 
         retweeted = self._parse_retweeted_status(data.get("转发微博"))
@@ -2700,6 +2702,12 @@ class WeiboMonitor(BaseMonitor):
                 btntxt="阅读全文",
                 extend_data=extend_data,
                 event_type="weibo",
+                event_key=[
+                    data["mid"],
+                    notification_reason,
+                    action,
+                    data.get("微博数") if diff < 0 else None,
+                ],
                 event_data={
                     "username": data.get("用户名"),
                     "text": description.plain_text()[:500],
@@ -2719,6 +2727,7 @@ class WeiboMonitor(BaseMonitor):
             )
         except Exception as e:
             self.logger.error(f"推送失败: {e}")
+            raise
 
     async def mark_cookie_valid(
         self,

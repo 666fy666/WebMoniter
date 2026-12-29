@@ -8,6 +8,7 @@ from aiohttp import ClientSession
 
 from src.core.http import anonymous_session
 from src.push_channel.manager import UnifiedPushManager, build_push_manager
+from src.services.notifications import current_change, flush_standalone
 from src.settings.config import AppConfig
 from src.storage.cookie_cache import get_cookie_cache
 from src.storage.database import AsyncDatabase
@@ -67,11 +68,32 @@ class BaseMonitor(ABC):
         if self.push is None:
             self.logger.warning("未配置任何推送通道，推送功能将不可用")
 
+    async def save_snapshot(self, sql: str, params: dict) -> bool:
+        change = current_change.get()
+        if change and change.destinations:
+            if change.sql:
+                raise RuntimeError("单次变化包含多个快照写入")
+            change.sql, change.params = sql, params
+        else:
+            write = (
+                self.db.execute_insert
+                if sql.lstrip().upper().startswith("INSERT")
+                else self.db.execute_update
+            )
+            if not await write(sql, params):
+                raise RuntimeError("监控快照保存失败")
+        return True
+
     async def send_push_news(self, **kwargs) -> None:
         """发送推送消息；未配置推送通道时静默跳过。"""
-        if not self.push:
+        change = current_change.get()
+        if change and change.sql:
+            change.enqueue(kwargs)
             return
-        await self.push.send_news(**kwargs)
+        if self.push:
+            result = await self.push.send_news(**kwargs)
+            if result and result.get("errors"):
+                raise RuntimeError("通知发送失败")
 
     def skip_if_no_targets(self, targets: list[str] | None, target_label: str) -> bool:
         """监控目标列表为空时记录警告；返回 True 表示应跳过后续执行。"""
@@ -191,4 +213,7 @@ class BaseMonitor(ABC):
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         """异步上下文管理器出口"""
-        await self.close()
+        try:
+            await flush_standalone(self)
+        finally:
+            await self.close()

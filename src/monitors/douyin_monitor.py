@@ -11,6 +11,7 @@ from aiohttp import ClientSession, ClientTimeout
 from src.core.http import fetch_hitokoto_quote
 from src.jobs.task_outcome import TASK_SKIPPED, TaskResult
 from src.monitors.base import BaseMonitor
+from src.services.notifications import snapshot
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours
 
 DOUYIN_USER_AGENT = (
@@ -155,6 +156,7 @@ class DouyinMonitor(BaseMonitor):
             return 1 if data["is_live"] == "1" else 0
         return 2
 
+    @snapshot
     async def process_room(self, douyin_id: str):
         try:
             data = await self.get_info(douyin_id)
@@ -173,7 +175,7 @@ class DouyinMonitor(BaseMonitor):
                     "UPDATE douyin SET name=%(name)s, is_live=%(is_live)s "
                     "WHERE douyin_id=%(douyin_id)s"
                 )
-                await self.db.execute_update(sql, data)
+                await self.save_snapshot(sql, data)
 
                 status_msg = "开播啦🎬🎬🎬" if res == 1 else "下播了💤💤💤"
                 self.logger.info(f"{data['name']} {status_msg}")
@@ -184,7 +186,7 @@ class DouyinMonitor(BaseMonitor):
                 "INSERT INTO douyin (douyin_id, name, is_live) "
                 "VALUES (%(douyin_id)s, %(name)s, %(is_live)s)"
             )
-            await self.db.execute_insert(sql, data)
+            await self.save_snapshot(sql, data)
 
             if self._is_first_time:
                 self.logger.info(f"新录入主播: {data['name']}（首次创建数据库，跳过推送）")
@@ -223,6 +225,7 @@ class DouyinMonitor(BaseMonitor):
             )
         except Exception as e:
             self.logger.error(f"推送失败: {e}")
+            raise
 
     @property
     def platform_name(self) -> str:

@@ -375,3 +375,22 @@ async def test_mysql_connection_failure_keeps_sqlite_available(monkeypatch, tmp_
     assert status["active_backend"] == "sqlite"
     assert status["sync_state"] == "fallback"
     assert status["sqlite_healthy"] is True
+
+
+@pytest.mark.asyncio
+async def test_offline_change_journals_snapshot_and_deduplicated_delivery(tmp_path):
+    async with aiosqlite.connect(tmp_path / "dual.db") as conn:
+        await db_module.AsyncDatabase()._init_tables(conn)
+        event = dict(
+            event_id="stable", platform="douyu", target="1", channel="demo", payload="{}", due=0
+        )
+        await db_module._sqlite_update_with_outbox(
+            conn,
+            "INSERT INTO douyu(room,name) VALUES (:room,:name)",
+            {"room": "1", "name": "test"},
+            (event, event),
+        )
+        assert [e["table_name"] for e in await db_module._load_outbox(conn)] == [
+            "douyu",
+            "notification_outbox",
+        ]
