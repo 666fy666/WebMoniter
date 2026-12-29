@@ -22,10 +22,11 @@ from src.core.weibo_http import WEIBO_DESKTOP_USER_AGENT
 from src.jobs.task_outcome import TASK_SKIPPED, TaskResult
 from src.monitors.base import BaseMonitor, CookieExpiredError
 from src.push_channel.rich_text import RichText, RichTextBuilder, RichTextSegment
+from src.services.media import MediaBudget, check_pixels, media_io
 from src.services.notifications import snapshot
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours
 
-POST_IMAGE_TIMEOUT = ClientTimeout(total=180, sock_connect=20, sock_read=90)
+POST_IMAGE_TIMEOUT = ClientTimeout(total=20, sock_connect=6, sock_read=10)
 POST_IMAGE_HEADERS = {
     "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
     "Referer": "https://weibo.com/",
@@ -47,10 +48,20 @@ class WeiboMonitor(BaseMonitor):
         self.weibo_config = config.get_weibo_config()
         self.old_data_dict: dict[str, tuple] = {}
         self._is_first_time: bool = False  # 标记是否是首次创建数据库
+        self.media = MediaBudget(config.weibo_media_budget_mb)
+        self._profiles = set()
         self._cookie_cycle_lock = asyncio.Lock()
         self._cookiecloud_recovery_attempted = False
         self._cookiecloud_recovery_ok = False
         self._cookie_expired_handled = False
+
+    async def close(self):
+        if self._profiles:
+            await asyncio.wait(self._profiles, timeout=2)
+            for task in self._profiles:
+                task.cancel()
+            await asyncio.gather(*self._profiles, return_exceptions=True)
+        await super().close()
 
     async def initialize(self):
         """初始化数据库和推送服务"""
@@ -107,7 +118,7 @@ class WeiboMonitor(BaseMonitor):
     def _sanitize_username(self, username: str) -> str:
         """将用户名转换为适合作为文件夹名的安全字符串"""
         # 替换 Windows 与常见文件系统中的非法字符
-        return re.sub(r'[\\/:*?"<>|]', "_", username).strip() or "unknown_user"
+        return re.sub(r'[\\/:*?"<>|]', "_", username).strip(" .") or "unknown_user"
 
     def _get_weibo_data_dir(self) -> Path:
         """获取用于存放微博相关数据的根目录（data/weibo）"""
@@ -118,7 +129,7 @@ class WeiboMonitor(BaseMonitor):
     def _sanitize_path_part(self, value: str) -> str:
         """将微博 mid 等动态值转换为安全的单层路径名。"""
         safe_value = re.sub(r"[^0-9A-Za-z._-]", "_", str(value or "")).strip()
-        return safe_value or "0"
+        return safe_value.strip(" .") or "0"
 
     def _same_mid(self, left: object, right: object) -> bool:
         """比较两个 mid，忽略空值和路径安全化差异。"""
@@ -138,6 +149,7 @@ class WeiboMonitor(BaseMonitor):
         """为微博正文图片生成列表缩略图；失败不影响原图展示。"""
         try:
             with Image.open(image_path) as img:
+                check_pixels(img)
                 img = ImageOps.exif_transpose(img)
                 img.thumbnail((480, 480), Image.Resampling.LANCZOS)
                 if img.mode in ("RGBA", "LA", "P"):
@@ -618,39 +630,7 @@ class WeiboMonitor(BaseMonitor):
             self.logger.debug("微博图片已存在，跳过下载: %s", save_path)
             return True
 
-        try:
-            session = self.media_session()
-
-            # 部分字段可能是用分号拼接的多个候选 URL，这里逐个尝试
-            candidates = [u.strip() for u in str(url).split(";") if u.strip()]
-            if not candidates:
-                return False
-
-            last_status: int | None = None
-
-            for candidate in candidates:
-                async with session.get(candidate) as resp:
-                    last_status = resp.status
-                    if resp.status != 200:
-                        # 非 200 则尝试下一个候选
-                        continue
-
-                    content = await resp.read()
-                    save_path.parent.mkdir(parents=True, exist_ok=True)
-                    save_path.write_bytes(content)
-                    self.logger.debug("已保存微博头像到: %s (URL: %s)", save_path, candidate)
-                    return True
-
-            # 所有候选都失败，记录最后一次状态码和原始 URL 串
-            self.logger.warning(
-                "下载微博头像失败，所有候选 URL 均返回非 200（最后状态码: %s）, 原始URL: %s",
-                last_status,
-                url,
-            )
-            return False
-        except Exception as e:
-            self.logger.warning("下载微博头像失败: %s, URL: %s", e, url)
-            return False
+        return await self._download_post_image([url], save_path)
 
     async def _download_post_image(self, candidates: list[str], save_path: Path) -> bool:
         """按候选 URL 下载一张最新微博图片，成功落盘后返回 True。"""
@@ -662,52 +642,31 @@ class WeiboMonitor(BaseMonitor):
             return False
 
         session = self.media_session()
-        last_status: int | None = None
-        last_error = ""
-
-        for candidate in urls:
-            temp_path = save_path.with_name(f".{save_path.name}.{uuid.uuid4().hex}.download")
+        async with self.media.slots:
+            if not await self.media.available(self._get_weibo_data_dir()):
+                return False
             try:
-                async with session.get(
-                    candidate,
-                    headers=POST_IMAGE_HEADERS,
-                    timeout=POST_IMAGE_TIMEOUT,
-                ) as resp:
-                    last_status = resp.status
-                    if resp.status != 200:
-                        continue
-
-                    save_path.parent.mkdir(parents=True, exist_ok=True)
-                    written = 0
-                    with temp_path.open("wb") as file:
-                        async for chunk in resp.content.iter_chunked(64 * 1024):
-                            if not chunk:
-                                continue
-                            file.write(chunk)
-                            written += len(chunk)
-
-                    if written == 0:
-                        self._remove_path(temp_path)
-                        continue
-
-                    temp_path.replace(save_path)
-                    self.logger.debug("已保存微博正文图片到: %s (URL: %s)", save_path, candidate)
-                    return True
-            except (aiohttp.ClientError, TimeoutError, OSError) as e:
-                self._remove_path(temp_path)
-                last_error = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
-                self.logger.debug(
-                    "微博正文图片候选 URL 下载失败（继续尝试）: %s, URL: %s",
-                    last_error,
-                    candidate,
-                )
-                continue
-
-        self.logger.warning(
-            "下载微博正文图片失败，所有候选 URL 均不可用（最后状态码: %s, 最后异常: %s）",
-            last_status,
-            last_error or "无",
-        )
+                async with asyncio.timeout(30):
+                    for candidate in urls:
+                        temp = save_path.with_name(f".{save_path.name}.{uuid.uuid4().hex}.download")
+                        try:
+                            async with session.get(
+                                candidate, headers=POST_IMAGE_HEADERS, timeout=POST_IMAGE_TIMEOUT
+                            ) as resp:
+                                if resp.status == 200 and await self.media.save(
+                                    resp, self._get_weibo_data_dir(), temp, save_path
+                                ):
+                                    return True
+                        except (
+                            aiohttp.ClientError,
+                            TimeoutError,
+                            OSError,
+                            ValueError,
+                            Image.DecompressionBombError,
+                        ) as exc:
+                            self.logger.debug("图片候选下载失败 %s", type(exc).__name__)
+            except TimeoutError:
+                self.logger.warning("媒体下载超时，下轮补偿")
         return False
 
     async def _refresh_post_pic_url_candidates(self, uid: str, mid: str) -> list[list[str]]:
@@ -1471,18 +1430,27 @@ class WeiboMonitor(BaseMonitor):
         temp_dir: Path,
     ) -> list[int]:
         """下载一批微博图片到临时目录，并返回已落盘的图片序号。"""
-        saved_indices: list[int] = []
-        for index, candidates in enumerate(candidates_by_pic, start=1):
+
+        async def download(index, candidates):
             save_path = temp_dir / f"{index:02d}.jpg"
             if save_path.exists() and save_path.stat().st_size > 0:
-                saved_indices.append(index)
-                continue
-
+                return index
             if await self._download_post_image(candidates, save_path):
-                self._make_post_thumbnail(save_path, self._get_post_thumbnail_path(save_path))
-                saved_indices.append(index)
+                await media_io(
+                    self._make_post_thumbnail, save_path, self._get_post_thumbnail_path(save_path)
+                )
+                return index
+            return None
 
-        return saved_indices
+        saved = []
+        for start in range(0, len(candidates_by_pic), 3):
+            batch = candidates_by_pic[start : start + 3]
+            results = await asyncio.gather(
+                *(download(i, urls) for i, urls in enumerate(batch, start + 1)),
+                return_exceptions=True,
+            )
+            saved.extend(i for i in results if isinstance(i, int))
+        return saved
 
     async def _download_post_images_to_temp(
         self,
@@ -1556,16 +1524,15 @@ class WeiboMonitor(BaseMonitor):
             if keep_existing:
                 image_urls = existing_urls
             else:
-                self._commit_post_image_dir(user_dir, post_mid, None)
+                await media_io(self._commit_post_image_dir, user_dir, post_mid, None)
             data["图片"] = json.dumps(image_urls, ensure_ascii=False)
             return image_urls
 
         expected_count = len(candidates_by_pic)
         posts_dir = user_dir / "posts"
         temp_dir = posts_dir / f".{post_mid}.{uuid.uuid4().hex}.tmp"
-        temp_dir.mkdir(parents=True, exist_ok=False)
-
         try:
+            await media_io(temp_dir.mkdir, 0o777, True, False)
             image_urls = await self._download_post_images_to_temp(
                 candidates_by_pic,
                 temp_dir,
@@ -1594,7 +1561,7 @@ class WeiboMonitor(BaseMonitor):
                 and len(image_urls) <= existing_available_count
                 and len(image_urls) < expected_count
             ):
-                self._remove_path(temp_dir)
+                await media_io(self._remove_path, temp_dir)
                 data["图片"] = json.dumps(existing_urls, ensure_ascii=False)
                 self.logger.warning(
                     "%s 微博正文图片补偿下载未改善，保留已有本地图片 %s/%s 张",
@@ -1605,13 +1572,16 @@ class WeiboMonitor(BaseMonitor):
                 return existing_urls
 
             if image_urls:
-                self._commit_post_image_dir(user_dir, post_mid, temp_dir)
+                await media_io(self._commit_post_image_dir, user_dir, post_mid, temp_dir)
             else:
-                self._remove_path(temp_dir)
+                await media_io(self._remove_path, temp_dir)
                 if not keep_existing:
-                    self._commit_post_image_dir(user_dir, post_mid, None)
+                    await media_io(self._commit_post_image_dir, user_dir, post_mid, None)
+        except asyncio.CancelledError:
+            await media_io(self._remove_path, temp_dir)
+            raise
         except Exception as e:
-            self._remove_path(temp_dir)
+            await media_io(self._remove_path, temp_dir)
             image_urls = existing_urls if keep_existing else []
             self.logger.warning("保存微博正文图片时发生异常（已忽略）: %s", e)
 
@@ -1645,7 +1615,9 @@ class WeiboMonitor(BaseMonitor):
             if keep_existing:
                 image_urls = existing_urls
             else:
-                self._commit_retweeted_image_dir(user_dir, post_mid, retweeted_mid, None)
+                await media_io(
+                    self._commit_retweeted_image_dir, user_dir, post_mid, retweeted_mid, None
+                )
             retweeted["images"] = image_urls
             data["转发微博"] = self._dump_retweeted_status(retweeted)
             return image_urls
@@ -1653,9 +1625,8 @@ class WeiboMonitor(BaseMonitor):
         expected_count = len(candidates_by_pic)
         retweeted_root = user_dir / "posts" / post_mid / "retweeted"
         temp_dir = retweeted_root / f".{retweeted_mid}.{uuid.uuid4().hex}.tmp"
-        temp_dir.mkdir(parents=True, exist_ok=False)
-
         try:
+            await media_io(temp_dir.mkdir, 0o777, True, False)
             saved_indices = await self._download_image_indices_to_temp(candidates_by_pic, temp_dir)
             image_urls = [
                 self._build_weibo_img_url(
@@ -1700,7 +1671,7 @@ class WeiboMonitor(BaseMonitor):
                 and len(image_urls) <= existing_available_count
                 and len(image_urls) < expected_count
             ):
-                self._remove_path(temp_dir)
+                await media_io(self._remove_path, temp_dir)
                 retweeted["images"] = existing_urls
                 data["转发微博"] = self._dump_retweeted_status(retweeted)
                 self.logger.warning(
@@ -1712,13 +1683,20 @@ class WeiboMonitor(BaseMonitor):
                 return existing_urls
 
             if image_urls:
-                self._commit_retweeted_image_dir(user_dir, post_mid, retweeted_mid, temp_dir)
+                await media_io(
+                    self._commit_retweeted_image_dir, user_dir, post_mid, retweeted_mid, temp_dir
+                )
             else:
-                self._remove_path(temp_dir)
+                await media_io(self._remove_path, temp_dir)
                 if not keep_existing:
-                    self._commit_retweeted_image_dir(user_dir, post_mid, retweeted_mid, None)
+                    await media_io(
+                        self._commit_retweeted_image_dir, user_dir, post_mid, retweeted_mid, None
+                    )
+        except asyncio.CancelledError:
+            await media_io(self._remove_path, temp_dir)
+            raise
         except Exception as e:
-            self._remove_path(temp_dir)
+            await media_io(self._remove_path, temp_dir)
             image_urls = existing_urls if keep_existing else []
             self.logger.warning("保存被转发微博图片时发生异常（已忽略）: %s", e)
 
@@ -1735,7 +1713,7 @@ class WeiboMonitor(BaseMonitor):
             if existing_path:
                 thumb = self._get_post_thumbnail_path(existing_path)
                 if not thumb.exists():
-                    self._make_post_thumbnail(existing_path, thumb)
+                    await media_io(self._make_post_thumbnail, existing_path, thumb)
             return existing_url
 
         post_mid = self._sanitize_path_part(data.get("mid") or "0")
@@ -1750,7 +1728,9 @@ class WeiboMonitor(BaseMonitor):
         local_url = self._build_weibo_img_url(safe_username, "posts", post_mid, "video_cover.jpg")
         try:
             if await self._download_post_image(candidates, save_path):
-                self._make_post_thumbnail(save_path, self._get_post_thumbnail_path(save_path))
+                await media_io(
+                    self._make_post_thumbnail, save_path, self._get_post_thumbnail_path(save_path)
+                )
                 data["视频封面"] = local_url
                 return local_url
         except Exception as e:
@@ -1771,7 +1751,7 @@ class WeiboMonitor(BaseMonitor):
             if existing_path:
                 thumb = self._get_post_thumbnail_path(existing_path)
                 if not thumb.exists():
-                    self._make_post_thumbnail(existing_path, thumb)
+                    await media_io(self._make_post_thumbnail, existing_path, thumb)
             return existing_url
 
         post_mid = self._sanitize_path_part(data.get("mid") or "0")
@@ -1801,7 +1781,9 @@ class WeiboMonitor(BaseMonitor):
         )
         try:
             if await self._download_post_image(candidates, save_path):
-                self._make_post_thumbnail(save_path, self._get_post_thumbnail_path(save_path))
+                await media_io(
+                    self._make_post_thumbnail, save_path, self._get_post_thumbnail_path(save_path)
+                )
                 retweeted["video_cover"] = local_url
                 data["转发微博"] = self._dump_retweeted_status(retweeted)
                 return local_url
@@ -1820,6 +1802,7 @@ class WeiboMonitor(BaseMonitor):
         """
         try:
             with Image.open(cover_path) as img:
+                check_pixels(img)
                 img = img.convert("RGB")
                 # 企业微信图文消息推荐大图尺寸
                 target_w, target_h = 1068, 455
@@ -2007,7 +1990,12 @@ class WeiboMonitor(BaseMonitor):
         user_info = res_info["data"]["user"]
 
         # 在链接仍然有效时，尝试将头像图片保存到本地 data/weibo/<用户名>/ 目录
-        await self._save_user_images(user_info)
+        if len(self._profiles) < 8 and self._own_session:
+            task = asyncio.create_task(self._save_user_images(user_info))
+            self._profiles.add(task)
+            task.add_done_callback(self._profiles.discard)
+        else:
+            await self._save_user_images(user_info)
 
         verified_reason = user_info.get("verified_reason", "人气博主")
         user_description = (
@@ -2644,7 +2632,7 @@ class WeiboMonitor(BaseMonitor):
             cover_pic_url, local_pic_path = self._select_push_cover(data)
             if local_pic_path and self._has_wecom_apps_channel():
                 wecom_path = local_pic_path.with_name(f"{local_pic_path.stem}_wecom.jpg")
-                if self._resize_cover_for_wecom(local_pic_path, wecom_path):
+                if await media_io(self._resize_cover_for_wecom, local_pic_path, wecom_path):
                     wecom_pic_url = self._public_weibo_image_url(wecom_path)
 
             # 头像（用于 Bark icon）

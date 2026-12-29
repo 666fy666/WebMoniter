@@ -17,6 +17,7 @@ weibo:
   cookie_refresh_time: "21:00"  # Cookie 刷新时间（24 小时制 HH:MM）
   cookie: your_weibo_cookie  # 从浏览器开发者工具获取
   uids: uid1,uid2,uid3  # 逗号分隔的 UID 列表
+  media_budget_mb: 1024  # 媒体目录达到预算后停止下载，保留已有图片
   concurrency: 2  # 并发数，建议 2-5（避免触发限流）
   monitor_interval_seconds: 300  # 监控间隔（秒），默认 300（5 分钟）
   push_channels: []  # 推送通道名称列表（可多选），为空时使用全部已配置的通道，如 [企业微信应用, 钉钉机器人, 飞书机器人, WxPusher]

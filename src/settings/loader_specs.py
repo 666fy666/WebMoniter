@@ -42,6 +42,7 @@ CONFIG_MAPPINGS: dict[str, dict[str, str]] = {
         "cookie_refresh_enable": "weibo_cookie_refresh_enable",
         "cookie_refresh_time": "weibo_cookie_refresh_time",
         "uids": "weibo_uids",
+        "media_budget_mb": "weibo_media_budget_mb",
         "concurrency": "weibo_concurrency",
         "monitor_interval_seconds": "weibo_monitor_interval_seconds",
         "push_channels": "weibo_push_channels",

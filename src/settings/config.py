@@ -124,6 +124,7 @@ class AppConfig(BaseModel):
     cookiecloud_recovery_cooldown_seconds: int = Field(default=1800, ge=60, le=86400)
     cookiecloud_sub_unchanged_warning_days: int = Field(default=6, ge=1, le=30)
     weibo_uids: str = ""  # 逗号分隔的UID列表
+    weibo_media_budget_mb: int = Field(default=1024, ge=1, le=102400)
     weibo_concurrency: int = Field(default=3, ge=1, le=10)  # 微博监控并发数，建议2-5（避免触发限流）
     weibo_push_channels: list[str] = Field(
         default_factory=list
