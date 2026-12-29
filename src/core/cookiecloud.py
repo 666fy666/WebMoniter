@@ -265,14 +265,13 @@ def _cookiecloud_get_url(base_url: str, uuid: str) -> str:
     return urljoin(root, f"get/{quote(str(uuid).strip(), safe='')}")
 
 
-def fetch_cookiecloud_payload(
+def fetch_cookiecloud_raw(
     url: str,
     uuid: str,
-    password: str,
     *,
     timeout: float = _FETCH_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
-    """GET {url}/get/{uuid}，解密 encrypted 或直接读取 cookie_data。"""
+    """GET {url}/get/{uuid}，返回服务端原始 JSON，不解密。"""
     request_url = _cookiecloud_get_url(url, uuid)
     session = requests.Session()
     try:
@@ -294,6 +293,40 @@ def fetch_cookiecloud_payload(
         raise CookieCloudError("CookieCloud 返回了非 JSON 响应") from exc
     if not isinstance(payload, dict):
         raise CookieCloudError("CookieCloud 响应结构无效")
+    return payload
+
+
+def cookiecloud_remote_fingerprint(payload: dict[str, Any]) -> str:
+    """根据远端 payload / update_time / 密文计算指纹，日志中只使用哈希。"""
+    update_time = payload.get("update_time", payload.get("updated_at", payload.get("updated", "")))
+    encrypted = payload.get("encrypted")
+    if isinstance(encrypted, str) and encrypted.strip():
+        material = f"{update_time}\n{encrypted.strip()}"
+    else:
+        cookie_data = payload.get("cookie_data", payload)
+        material = f"{update_time}\n{json.dumps(cookie_data, sort_keys=True, ensure_ascii=False, default=str)}"
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def fetch_cookiecloud_remote_fingerprint(
+    url: str,
+    uuid: str,
+    *,
+    timeout: float = _FETCH_TIMEOUT_SECONDS,
+) -> str:
+    """拉取 CookieCloud 原始响应并计算远端指纹，无需密码。"""
+    return cookiecloud_remote_fingerprint(fetch_cookiecloud_raw(url, uuid, timeout=timeout))
+
+
+def fetch_cookiecloud_payload(
+    url: str,
+    uuid: str,
+    password: str,
+    *,
+    timeout: float = _FETCH_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """GET {url}/get/{uuid}，解密 encrypted 或直接读取 cookie_data。"""
+    payload = fetch_cookiecloud_raw(url, uuid, timeout=timeout)
 
     encrypted = payload.get("encrypted")
     if isinstance(encrypted, str) and encrypted.strip():
