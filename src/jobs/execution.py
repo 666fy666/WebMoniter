@@ -11,11 +11,13 @@ import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from contextlib import AsyncExitStack
 from pathlib import Path
 
 import aiosqlite
 
 from src.core.paths import DATA_DIR
+from src.jobs.metadata import MONITOR_JOB_ENABLE_FIELD_MAP
 from src.jobs.task_outcome import TaskResult
 
 logger = logging.getLogger(__name__)
@@ -67,15 +69,59 @@ class QueueFullError(RuntimeError):
     pass
 
 
+def resource_for(job_id: str) -> str:
+    if job_id in {"ikuuu_checkin", "rainyun_checkin", "weibo_cookie_refresh"}:
+        return "browser"
+    return "monitor" if job_id in MONITOR_JOB_ENABLE_FIELD_MAP else "task"
+
+
+class RunQueue:
+    """各类任务先等自己的 FIFO 信号量，再申请共享执行名额。"""
+
+    def __init__(self, concurrency, capacity):
+        self.capacity = capacity
+        self.slots = asyncio.Semaphore(concurrency)
+        self.lanes = {
+            key: asyncio.Semaphore(limit)
+            for key, limit in {"browser": 1, "task": 2, "monitor": 3}.items()
+        }
+        self.pending: dict[str, str] = {}
+        self.jobs: set[asyncio.Task] = set()
+
+    def full(self):
+        return len(self.pending) >= self.capacity
+
+    def empty(self):
+        return not self.pending
+
+    def qsize(self):
+        return len(self.pending)
+
+    async def join(self):
+        while self.jobs:
+            await asyncio.wait(self.jobs)
+
+
 class ExecutionService:
-    def __init__(self, path: Path, concurrency: int = 4, capacity: int = 100):
+    def __init__(
+        self,
+        path: Path,
+        concurrency: int = 4,
+        capacity: int = 100,
+        *,
+        queue_timeout: float = 300,
+        job_timeout: float = 900,
+    ):
+        if min(concurrency, capacity, queue_timeout, job_timeout) <= 0:
+            raise ValueError("队列容量、并发和超时必须为正数")
         self.path = path
         self.completed = 0
         self.revision = uuid.uuid4().hex
         self.concurrency = concurrency
-        self.queue: asyncio.Queue = asyncio.Queue(maxsize=capacity)
+        self.queue_timeout = queue_timeout
+        self.job_timeout = job_timeout
+        self.queue = RunQueue(concurrency, capacity)
         self.active: dict[str, str] = {}
-        self.workers: list[asyncio.Task] = []
         self.lock = asyncio.Lock()
         self.db: aiosqlite.Connection | None = None
         self.accepting = False
@@ -119,10 +165,7 @@ class ExecutionService:
                 raise
             self.db = db
             self.accepting = True
-            self.workers = [
-                asyncio.create_task(self._worker(), name=f"job-worker-{i}")
-                for i in range(self.concurrency)
-            ]
+            self.queue = RunQueue(self.concurrency, self.queue.capacity)
 
     async def submit(self, job_id: str, func: RunFunction, source: str = "manual") -> dict:
         async with self.lock:
@@ -140,7 +183,10 @@ class ExecutionService:
             await self.db.commit()
             self.revision = run_id
             self.active[job_id] = run_id
-            self.queue.put_nowait((run_id, job_id, func))
+            self.queue.pending[run_id] = resource_for(job_id)
+            task = asyncio.create_task(self._worker(run_id, job_id, func), name=f"job-{job_id}")
+            self.queue.jobs.add(task)
+            task.add_done_callback(self.queue.jobs.discard)
             return {"run_id": run_id, "duplicate": False}
 
     async def _update(
@@ -173,27 +219,32 @@ class ExecutionService:
             await self.db.commit()
             self.revision = uuid.uuid4().hex
 
-    async def _worker(self) -> None:
-        while True:
-            run_id, job_id, func = await self.queue.get()
-            try:
+    async def _worker(self, run_id, job_id, func) -> None:
+        queued = True
+        try:
+            async with AsyncExitStack() as stack:
+                async with asyncio.timeout(self.queue_timeout):
+                    await stack.enter_async_context(self.queue.lanes[self.queue.pending[run_id]])
+                    await stack.enter_async_context(self.queue.slots)
+                self.queue.pending.pop(run_id)
+                queued = False
                 await self._update(run_id, "running")
-                result = await func()
+                async with asyncio.timeout(self.job_timeout):
+                    result = await func()
                 if not isinstance(result, TaskResult):
                     result = TaskResult("success" if result is True else "failed")
                 await self._update(run_id, result.status, result.message, result)
-            except asyncio.CancelledError:
-                await self._update(run_id, "interrupted", "服务关闭，执行已中断")
-                raise
-            except TimeoutError:
-                await self._update(run_id, "timeout", "任务执行超时")
-            except Exception as exc:
-                # Exception text may contain credentials or upstream response bodies.
-                logger.error("任务执行失败 job=%s error=%s", job_id, type(exc).__name__)
-                await self._update(run_id, "failed", "执行失败，请检查任务配置和日志")
-            finally:
-                self.active.pop(job_id, None)
-                self.queue.task_done()
+        except asyncio.CancelledError:
+            await self._update(run_id, "interrupted", "服务关闭，执行已中断")
+            raise
+        except TimeoutError:
+            await self._update(run_id, "timeout", "排队超时" if queued else "任务执行超时")
+        except Exception as exc:
+            logger.error("任务执行失败 job=%s error=%s", job_id, type(exc).__name__)
+            await self._update(run_id, "failed", "执行失败，请检查任务配置和日志")
+        finally:
+            self.active.pop(job_id, None)
+            self.queue.pending.pop(run_id, None)
 
     async def list_runs(
         self, limit: int = 50, run_id: str | None = None, *, latest_per_job: bool = False
@@ -214,16 +265,18 @@ class ExecutionService:
 
     async def healthy(self) -> bool:
         async with self.lock:
-            if not self.accepting or self.db is None or any(w.done() for w in self.workers):
+            if not self.accepting or self.db is None:
                 return False
             await self.db.execute("SELECT 1")
             return True
 
     async def stop(self) -> None:
-        self.accepting = False
-        for worker in self.workers:
+        async with self.lock:
+            self.accepting = False
+            jobs = list(self.queue.jobs)
+        for worker in jobs:
             worker.cancel()
-        await asyncio.gather(*self.workers, return_exceptions=True)
+        await asyncio.gather(*jobs, return_exceptions=True)
         async with self.lock:
             if self.db is not None:
                 await self.db.execute(
@@ -235,10 +288,8 @@ class ExecutionService:
                 await self.db.close()
                 self.db = None
             self.active.clear()
-            self.workers.clear()
-            while not self.queue.empty():
-                self.queue.get_nowait()
-                self.queue.task_done()
+            self.queue.pending.clear()
+            self.queue.jobs.clear()
 
 
 _service: ExecutionService | None = None

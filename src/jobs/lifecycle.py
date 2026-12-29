@@ -202,7 +202,14 @@ async def register_and_prime_jobs(scheduler: TaskScheduler, config: AppConfig) -
     _add_cron_jobs(scheduler, config)
     _pause_monitors_disabled_in_config(scheduler, config)
     _pause_tasks_disabled_in_config(scheduler, config)
-    await _run_initial_pass(MONITOR_JOBS + TASK_JOBS, lambda: scheduler.shutdown_requested)
+    monitors = [job for job in MONITOR_JOBS if monitor_job_enabled(job.job_id, config)]
+    tasks = [job for job in TASK_JOBS if task_job_enabled(job.job_id, config)]
+    for job in monitors:
+        if scheduler.shutdown_requested:
+            return
+        await _run_initial_pass([job], lambda: scheduler.shutdown_requested)
+        await asyncio.sleep(0.1)
+    await _run_initial_pass(tasks, lambda: scheduler.shutdown_requested)
 
 
 def _format_reload_summary(updates: list[str]) -> str:

@@ -1372,39 +1372,46 @@ async def run_checkin_once() -> bool:
             cfg_one = cfg.with_account(account["email"], account["password"])
             logger.debug("ikuuu签到：正在处理第 %d/%d 个账号", idx + 1, len(valid_accounts))
 
-            login_error = "登录失败，无法获取已认证 Cookie，请检查浏览器、账号或站点状态。"
+            session.cookie_jar.clear()
             try:
-                cookie = await _login_and_get_cookie(session, cfg_one)
-            except IkuuuLoginRejectedError as exc:
-                cookie = None
-                login_error = str(exc)
-                logger.error("ikuuu签到：账号 %s %s", _mask_email(cfg_one.email), login_error)
-            if not cookie:
-                logger.error("ikuuu签到：❌ 账号 %s 登录失败", _mask_email(cfg_one.email))
-                await _send_checkin_push(
-                    push_manager,
-                    title="ikuuu签到失败：登录失败",
-                    msg=login_error,
-                    success=False,
-                    cfg=cfg_one,
-                )
-                continue
+                async with asyncio.timeout(420):
+                    login_error = "登录失败，无法获取已认证 Cookie，请检查浏览器、账号或站点状态。"
+                    try:
+                        cookie = await _login_and_get_cookie(session, cfg_one)
+                    except IkuuuLoginRejectedError as exc:
+                        cookie = None
+                        login_error = str(exc)
+                        logger.error(
+                            "ikuuu签到：账号 %s %s", _mask_email(cfg_one.email), login_error
+                        )
+                    if not cookie:
+                        logger.error("ikuuu签到：❌ 账号 %s 登录失败", _mask_email(cfg_one.email))
+                        await _send_checkin_push(
+                            push_manager,
+                            title="ikuuu签到失败：登录失败",
+                            msg=login_error,
+                            success=False,
+                            cfg=cfg_one,
+                        )
+                        continue
 
-            _save_cached_ikuuu_domain(cfg_one.domain, "login")
-            ok, checkin_msg = await _checkin(session, cfg_one, cookie)
-            if ok:
-                success_count += 1
-            traffic_info = await _get_user_traffic(session, cfg_one, cookie)
-            title = "ikuuu签到成功" if ok else "ikuuu签到失败"
-            await _send_checkin_push(
-                push_manager,
-                title=title,
-                msg=checkin_msg,
-                success=ok,
-                cfg=cfg_one,
-                traffic_info=traffic_info,
-            )
+                    _save_cached_ikuuu_domain(cfg_one.domain, "login")
+                    ok, checkin_msg = await _checkin(session, cfg_one, cookie)
+                    if ok:
+                        success_count += 1
+                    traffic_info = await _get_user_traffic(session, cfg_one, cookie)
+                    title = "ikuuu签到成功" if ok else "ikuuu签到失败"
+                    await _send_checkin_push(
+                        push_manager,
+                        title=title,
+                        msg=checkin_msg,
+                        success=ok,
+                        cfg=cfg_one,
+                        traffic_info=traffic_info,
+                    )
 
+            except TimeoutError:
+                logger.warning("ikuuu签到：第 %d 个账号处理超时", idx + 1)
         if push_manager is not None:
             await push_manager.close()
 

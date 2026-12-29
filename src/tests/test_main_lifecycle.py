@@ -352,3 +352,30 @@ async def test_main_warmup_runs_after_initialization_and_stops_before_database_c
         assert events.index("warmup_stopped") < events.index("database_closed")
     else:
         assert "warmup_started" not in events
+
+
+@pytest.mark.asyncio
+async def test_startup_filters_disabled_jobs_before_submission(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from src.jobs import lifecycle
+    from src.settings.config import AppConfig
+
+    scheduler = MagicMock(shutdown_requested=False)
+    service = AsyncMock()
+    monkeypatch.setattr(lifecycle, "discover_and_import", lambda: None)
+    monkeypatch.setattr(lifecycle, "get_execution_service", lambda: service)
+    monkeypatch.setattr(
+        lifecycle,
+        "MONITOR_JOBS",
+        [JobDescriptor("weibo_monitor", AsyncMock(), "interval", lambda cfg: {"seconds": 60})],
+    )
+    monkeypatch.setattr(
+        lifecycle,
+        "TASK_JOBS",
+        [JobDescriptor("rainyun_checkin", AsyncMock(), "cron", lambda cfg: {})],
+    )
+    await lifecycle.register_and_prime_jobs(
+        scheduler, AppConfig(weibo_enable=False, rainyun_enable=False)
+    )
+    service.submit.assert_not_awaited()

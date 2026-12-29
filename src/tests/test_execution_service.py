@@ -144,3 +144,48 @@ async def test_latest_survives_history_pruning_and_restart(monkeypatch, tmp_path
             assert (await cur.fetchone())[0] == 4
     finally:
         await service.stop()
+
+
+@pytest.mark.asyncio
+async def test_browser_queue_does_not_block_monitor_and_queue_timeout(tmp_path):
+    service = ExecutionService(tmp_path / "runs.db", concurrency=2, queue_timeout=0.15)
+    await service.start()
+    gate = asyncio.Event()
+
+    async def browser():
+        await gate.wait()
+        return True
+
+    try:
+        await service.submit("rainyun_checkin", browser)
+        await service.submit("ikuuu_checkin", browser)
+        await service.submit("weibo_monitor", lambda: asyncio.sleep(0, result=True))
+        await asyncio.sleep(0.3)
+        records = {r["job_id"]: r for r in await service.list_runs()}
+        assert records["weibo_monitor"]["status"] == "success"
+        assert records["ikuuu_checkin"]["message"] == "排队超时"
+        assert records["rainyun_checkin"]["status"] == "running"
+    finally:
+        gate.set()
+        await service.stop()
+
+
+@pytest.mark.asyncio
+async def test_job_timeout_cleans_up(tmp_path):
+    service = ExecutionService(tmp_path / "runs.db", job_timeout=0.05)
+    await service.start()
+    cleanup = asyncio.Event()
+
+    async def blocked():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cleanup.set()
+
+    try:
+        await service.submit("job", blocked)
+        await service.queue.join()
+        assert cleanup.is_set()
+        assert (await service.list_runs())[0]["message"] == "任务执行超时"
+    finally:
+        await service.stop()
