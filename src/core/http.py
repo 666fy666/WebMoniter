@@ -8,6 +8,7 @@ from typing import Literal
 
 import aiohttp
 import certifi
+from yarl import URL
 
 from src.observability.metrics import http_trace
 
@@ -29,6 +30,23 @@ Purpose = Literal["push", "public", "media"]
 _limits = {"push": (4, 30), "public": (3, 15), "media": (3, 45)}
 _sessions: dict[Purpose, aiohttp.ClientSession] = {}
 _server_loop: asyncio.AbstractEventLoop | None = None
+
+
+def platform_trace() -> aiohttp.TraceConfig:
+    trace = http_trace()
+
+    async def redirect(session, ctx, params):
+        location = params.response.headers.get("Location") or params.response.headers.get("URI")
+        if not location:
+            return
+        target = params.url.join(URL(location))
+        if target.origin() != params.url.origin() and any(
+            key in params.headers for key in ("Cookie", "Authorization", "X-XSRF-TOKEN")
+        ):
+            raise aiohttp.ClientError("已拒绝携带平台凭据的跨源重定向")
+
+    trace.on_request_redirect.append(redirect)
+    return trace
 
 
 def start_http() -> None:
@@ -62,9 +80,8 @@ async def close_http() -> None:
 
 
 async def fetch_hitokoto_quote(
-    session: aiohttp.ClientSession,
     *,
-    timeout: float = 30,
+    timeout: float = 5,
 ) -> str:
     """获取一言语录，失败时返回空格占位。"""
     session, owned = anonymous_session("public")

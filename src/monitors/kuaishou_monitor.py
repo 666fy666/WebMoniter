@@ -9,6 +9,7 @@ from urllib.parse import urljoin
 import aiohttp
 from bs4 import BeautifulSoup
 
+from src.core.http import platform_trace
 from src.jobs.task_outcome import TASK_SKIPPED, TaskResult
 from src.monitors.base import BaseMonitor, CookieExpiredError
 from src.monitors.kuaishou_targets import (
@@ -17,7 +18,6 @@ from src.monitors.kuaishou_targets import (
     prune_targets,
     target_key,
 )
-from src.observability.metrics import http_trace
 from src.services.notifications import snapshot
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours
 
@@ -89,7 +89,7 @@ class KuaishouMonitor(BaseMonitor):
         url = checked_url(target)
         # 短链请求使用独立、无 Cookie 的会话，逐跳检查目标，避免凭据泄漏。
         async with aiohttp.ClientSession(
-            trace_configs=[http_trace()],
+            trace_configs=[platform_trace()],
             cookie_jar=aiohttp.DummyCookieJar(),
             timeout=aiohttp.ClientTimeout(total=self.config.kuaishou_request_timeout_seconds),
             headers={"User-Agent": _USER_AGENT},
@@ -154,11 +154,11 @@ class KuaishouMonitor(BaseMonitor):
         changed = old[2] != data["is_live"]
         if not changed and old[1] == data["name"]:
             return
-        saved = await self.save_snapshot(
+        await self.save_snapshot(
             "UPDATE kuaishou SET name=%(name)s, is_live=%(is_live)s WHERE principal_id=%(principal_id)s",
             data,
         )
-        if not saved or not changed or is_in_quiet_hours(self.config):
+        if not changed or is_in_quiet_hours(self.config):
             return
         status = "开播了" if data["is_live"] == "1" else "下播了"
         await self.send_push_news(
@@ -203,32 +203,31 @@ class KuaishouMonitor(BaseMonitor):
                     "快手目标 %s 解析失败，请检查链接或改用网页版主页", target_key(target)[:8]
                 )
         self._rooms = await self._read_rooms(principals)
-        semaphore = asyncio.Semaphore(cfg.concurrency)
 
         async def process(principal):
-            async with semaphore:
-                try:
-                    await self.process_room(principal)
-                    return True
-                except CookieExpiredError as exc:
-                    await self.handle_cookie_expired(exc)
-                except Exception as exc:
-                    # 不记录响应正文或请求头，避免将平台凭据写入日志。
-                    self.logger.warning(
-                        "快手主播 %s 本轮获取失败（%s），保留旧状态",
-                        principal,
-                        str(exc) if isinstance(exc, KuaishouStateError) else type(exc).__name__,
-                    )
+            try:
+                await self.process_room(principal)
+                return True
+            except CookieExpiredError as exc:
+                await self.handle_cookie_expired(exc)
+            except Exception as exc:
+                # 不记录响应正文或请求头，避免将平台凭据写入日志。
+                self.logger.warning(
+                    "快手主播 %s 本轮获取失败（%s），保留旧状态",
+                    principal,
+                    str(exc) if isinstance(exc, KuaishouStateError) else type(exc).__name__,
+                )
+            return False
 
-                return False
-
-        results = await asyncio.gather(
-            *(process(principal) for principal in sorted(principals)), return_exceptions=True
-        )
-        self._rooms = None
+        try:
+            result = await self.run_targets(
+                sorted(principals), cfg.concurrency, process, unresolved=unresolved
+            )
+        finally:
+            self._rooms = None
         # 请求期间配置可能已删除目标，不能用轮询开始时的旧列表重新保留记录。
         await prune_targets(self.db, get_config(reload=False).get_kuaishou_config().targets)
-        return TaskResult.targets(results, unresolved=unresolved)
+        return result
 
 
 async def run_kuaishou_monitor() -> TaskResult:

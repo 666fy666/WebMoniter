@@ -17,7 +17,7 @@ class Webhook(PushChannel):
         """推送消息"""
         if not self.webhook_url:
             self.logger.warning(f"【推送_{self.name}】推送地址为空，跳过推送")
-            return
+            return {"status": "skipped"}
 
         push_url = self.webhook_url.replace("{{title}}", title).replace("{{content}}", content)
 

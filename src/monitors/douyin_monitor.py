@@ -8,10 +8,9 @@ from datetime import datetime
 import aiohttp
 from aiohttp import ClientSession, ClientTimeout
 
-from src.core.http import fetch_hitokoto_quote
+from src.core.http import fetch_hitokoto_quote, platform_trace
 from src.jobs.task_outcome import TASK_SKIPPED, TaskResult
 from src.monitors.base import BaseMonitor
-from src.observability.metrics import http_trace
 from src.services.notifications import snapshot
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours
 
@@ -63,7 +62,7 @@ class DouyinMonitor(BaseMonitor):
     async def _get_session(self) -> ClientSession:
         if self.session is None:
             self.session = aiohttp.ClientSession(
-                trace_configs=[http_trace()],
+                trace_configs=[platform_trace()],
                 headers={
                     "User-Agent": DOUYIN_USER_AGENT,
                     "Accept": "application/json",
@@ -208,7 +207,7 @@ class DouyinMonitor(BaseMonitor):
             )
             return
 
-        quote = await fetch_hitokoto_quote(await self._get_session())
+        quote = await fetch_hitokoto_quote()
 
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         status_text = "开播了🎬🎬🎬" if res == 1 else "下播了💤💤💤"

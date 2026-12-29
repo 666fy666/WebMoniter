@@ -113,8 +113,8 @@ async def send_news_if_allowed(
         logger.debug(quiet_log)
         return False
     try:
-        await push.send_news(**kwargs)
-        return True
+        result = await push.send_news(**kwargs)
+        return bool(result and result.get("results") and not result.get("errors"))
     except Exception as exc:  # noqa: BLE001
         logger.error(error_log, exc)
         return False
@@ -136,8 +136,8 @@ async def send_text_if_allowed(
         logger.debug(quiet_log)
         return False
     try:
-        await push.send_text(**kwargs)
-        return True
+        result = await push.send_text(**kwargs)
+        return bool(result and result.get("results") and not result.get("errors"))
     except Exception as exc:  # noqa: BLE001
         logger.error(error_log, exc)
         return False

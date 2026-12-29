@@ -127,7 +127,7 @@ class QQBot(PushChannel):
                 for item in result:
                     # 只获取文字子频道
                     if item["name"] in channel_name_list and item["type"] == 0:
-                        self.channel_id_name_dict[item["id"]] = f'{guild_name}->{item["name"]}'
+                        self.channel_id_name_dict[item["id"]] = f"{guild_name}->{item['name']}"
         except Exception as e:
             self.logger.error(f"【推送_{self.name}】获取子频道列表失败: {e}")
 
@@ -139,7 +139,7 @@ class QQBot(PushChannel):
 
         if not self.channel_id_name_dict:
             self.logger.warning(f"【推送_{self.name}】未找到推送目标频道，跳过推送")
-            return
+            return {"status": "skipped"}
 
         errors = []
         auth_headers = await self.get_headers()

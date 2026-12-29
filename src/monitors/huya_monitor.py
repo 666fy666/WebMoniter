@@ -9,10 +9,9 @@ from datetime import datetime
 import aiohttp
 from aiohttp import ClientSession, ClientTimeout
 
-from src.core.http import fetch_hitokoto_quote
+from src.core.http import fetch_hitokoto_quote, platform_trace
 from src.jobs.task_outcome import TASK_SKIPPED, TaskResult
 from src.monitors.base import BaseMonitor, CookieExpiredError
-from src.observability.metrics import http_trace
 from src.services.notifications import snapshot
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours
 
@@ -50,7 +49,7 @@ class HuyaMonitor(BaseMonitor):
         """获取或创建session"""
         if self.session is None:
             self.session = aiohttp.ClientSession(
-                trace_configs=[http_trace()],
+                trace_configs=[platform_trace()],
                 headers={
                     "User-Agent": HUYA_USER_AGENT,
                     "Cookie": HUYA_COOKIE,
@@ -196,7 +195,7 @@ class HuyaMonitor(BaseMonitor):
             )
             return
 
-        quote = await fetch_hitokoto_quote(await self._get_session())
+        quote = await fetch_hitokoto_quote()
 
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         status_text = "开播了🐯🐯🐯" if res == 1 else "下播了🐟🐟🐟"

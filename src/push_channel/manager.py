@@ -319,7 +319,9 @@ class UnifiedPushManager:
                 pic_url=picurl if picurl else None,
                 extend_data=extend_data,
             )
-            if sent is False:
+            if sent is False or (
+                isinstance(sent, dict) and sent.get("status") in {"failed", "error", "skipped"}
+            ):
                 raise RuntimeError("渠道返回失败")
             counts["push_success"] += 1
             return {"status": "success"}

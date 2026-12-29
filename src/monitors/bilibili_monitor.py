@@ -8,10 +8,10 @@ from collections import deque
 import aiohttp
 from aiohttp import ClientSession, ClientTimeout
 
+from src.core.http import platform_trace
 from src.jobs.registry import register_monitor
 from src.jobs.task_outcome import TASK_SKIPPED, TaskResult
 from src.monitors.base import BaseMonitor
-from src.observability.metrics import http_trace
 from src.services.notifications import snapshot
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours
 
@@ -43,7 +43,7 @@ class BilibiliMonitor(BaseMonitor):
     async def _get_session(self) -> ClientSession:
         if self.session is None:
             self.session = aiohttp.ClientSession(
-                trace_configs=[http_trace()],
+                trace_configs=[platform_trace()],
                 headers={
                     "User-Agent": BILIBILI_USER_AGENT,
                     "Accept": "application/json, text/plain, */*",
@@ -174,17 +174,10 @@ class BilibiliMonitor(BaseMonitor):
         dynamic_type = item.get("type", "")
         if dynamic_type not in allow_types:
             self.logger.debug(f"【B站-{uname}】动态类型 {dynamic_type} 跳过推送")
-            updated = await self.save_snapshot(
+            await self.save_snapshot(
                 "UPDATE bilibili_dynamic SET dynamic_id=%(dynamic_id)s WHERE uid=%(uid)s",
                 {"uid": uid, "dynamic_id": dynamic_id},
             )
-            if not updated:
-                self.logger.error(
-                    "【B站-%s】跳过动态后更新数据库失败，dynamic_id=%s",
-                    uname,
-                    dynamic_id,
-                )
-                return
             self.old_dynamic_dict[uid].append(dynamic_id)
             return
 

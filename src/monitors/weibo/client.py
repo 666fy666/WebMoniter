@@ -5,10 +5,9 @@ from urllib.parse import unquote
 import aiohttp
 from aiohttp import ClientSession, ClientTimeout
 
-from src.core.http import create_certifi_connector
+from src.core.http import create_certifi_connector, platform_trace
 from src.core.weibo_http import WEIBO_DESKTOP_USER_AGENT
 from src.monitors.base import CookieExpiredError
-from src.observability.metrics import http_trace
 from src.push_channel.rich_text import RichText
 
 
@@ -17,7 +16,7 @@ class WeiboClient:
         """获取或创建session"""
         if self.session is None:
             self.session = aiohttp.ClientSession(
-                trace_configs=[http_trace()],
+                trace_configs=[platform_trace()],
                 headers={
                     "User-Agent": WEIBO_DESKTOP_USER_AGENT,
                     "Accept": "application/json, text/plain, */*",

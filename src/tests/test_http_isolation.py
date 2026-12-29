@@ -35,3 +35,45 @@ async def test_anonymous_pools_never_share_platform_credentials(monkeypatch):
     finally:
         await close_http()
     assert media.closed and public.closed and manager.session.closed
+
+
+@pytest.mark.asyncio
+async def test_real_wire_headers_and_cross_origin_redirect():
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    headers = []
+
+    async def receive(request):
+        headers.append(dict(request.headers))
+        return web.Response(text="ok")
+
+    dest = web.Application()
+    dest.router.add_get("/", receive)
+    async with TestServer(dest) as server:
+
+        async def redirect(request):
+            raise web.HTTPFound(location=str(server.make_url("/")))
+
+        source = web.Application()
+        source.router.add_get("/", redirect)
+        async with TestServer(source) as origin:
+            monitor = WeiboMonitor(AppConfig(weibo_uids="1", weibo_cookie="SUB=private"))
+            platform = await monitor._get_session()
+            push = await build_push_manager(
+                [dict(name="wire", type="webhook", webhook_url=str(server.make_url("/")))],
+                platform,
+                logging.getLogger(),
+            )
+            try:
+                with pytest.raises(aiohttp.ClientError, match="跨源"):
+                    await platform.get(origin.make_url("/"))
+                async with monitor.media_session().get(server.make_url("/")) as response:
+                    assert response.status == 200
+                result = await push.send_news(title="wire", description="hi", to_url="")
+                assert not result["errors"]
+                assert len(headers) == 2
+                assert all("Cookie" not in row and "Authorization" not in row for row in headers)
+            finally:
+                await push.close()
+                await monitor.close()

@@ -265,29 +265,20 @@ class WeiboMonitor(
                     )
 
                 if should_update_db:
-                    sql = UPDATE_SQL
-                    updated = await self.save_snapshot(sql, new_data)
-                    if not updated:
-                        self.logger.error("%s 微博数据补偿写入数据库失败", new_data["用户名"])
-                        return False
-                    else:
-                        self.old_data_dict[uid] = self._data_to_old_info_tuple(new_data)
-                        if should_push_long_text:
-                            self.logger.info("%s 微博长文本已补全并写入数据库", new_data["用户名"])
-                            await self.push_notification(
-                                new_data, 1, notification_reason="long_text_backfill"
-                            )
+                    await self.save_snapshot(UPDATE_SQL, new_data)
+                    self.old_data_dict[uid] = self._data_to_old_info_tuple(new_data)
+                    if should_push_long_text:
+                        self.logger.info("%s 微博长文本已补全并写入数据库", new_data["用户名"])
+                        await self.push_notification(
+                            new_data, 1, notification_reason="long_text_backfill"
+                        )
                 self.logger.debug(f"{new_data['用户名']} 最近在摸鱼🐟")
             else:
                 await retries.cancel(uid)
                 await self._save_new_media(new_data)
 
                 # 更新数据
-                sql = UPDATE_SQL
-                updated = await self.save_snapshot(sql, new_data)
-                if not updated:
-                    self.logger.error("更新 %s 微博数据失败，跳过推送", new_data["用户名"])
-                    return False
+                await self.save_snapshot(UPDATE_SQL, new_data)
 
                 posts_to_push: list[dict] = []
                 if diff > 0:
@@ -323,11 +314,7 @@ class WeiboMonitor(
             await self._save_new_media(new_data)
 
             # 新用户插入
-            sql = INSERT_SQL
-            inserted = await self.save_snapshot(sql, new_data)
-            if not inserted:
-                self.logger.error("插入 %s 微博数据失败，跳过推送", new_data["用户名"])
-                return False
+            await self.save_snapshot(INSERT_SQL, new_data)
 
             if self._is_first_time:
                 self.logger.info(f"{new_data['用户名']} 新收录（首次创建数据库，跳过推送）")

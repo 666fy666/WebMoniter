@@ -237,3 +237,15 @@ def test_rich_text_inline_emoji_truncation_falls_back_to_alt_text() -> None:
 
     assert truncated == "[泪]……"
     assert "https://" not in truncated
+
+
+@pytest.mark.asyncio
+async def test_skipped_channel_does_not_acknowledge_delivery():
+    manager = await build_push_manager(
+        [{"name": "empty", "type": "webhook"}], None, logging.getLogger()
+    )
+    try:
+        result = await manager.send_news(title="test", description="test", to_url="")
+        assert not result["results"] and result["errors"]
+    finally:
+        await manager.close()

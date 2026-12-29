@@ -8,9 +8,9 @@ from datetime import datetime
 import aiohttp
 from aiohttp import ClientSession, ClientTimeout
 
+from src.core.http import platform_trace
 from src.jobs.task_outcome import TASK_SKIPPED, TaskResult
 from src.monitors.base import BaseMonitor
-from src.observability.metrics import http_trace
 from src.services.notifications import snapshot
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours
 
@@ -75,7 +75,7 @@ class XhsMonitor(BaseMonitor):
             if self.xhs_config.cookie:
                 headers["Cookie"] = self.xhs_config.cookie
             self.session = aiohttp.ClientSession(
-                trace_configs=[http_trace()],
+                trace_configs=[platform_trace()],
                 headers=headers,
                 cookie_jar=aiohttp.DummyCookieJar(),
                 timeout=ClientTimeout(total=self.config.xhs_request_timeout_seconds),

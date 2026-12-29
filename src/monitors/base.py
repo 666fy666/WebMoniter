@@ -7,9 +7,8 @@ from abc import ABC, abstractmethod
 import aiohttp
 from aiohttp import ClientSession
 
-from src.core.http import anonymous_session
+from src.core.http import anonymous_session, platform_trace
 from src.jobs.task_outcome import TaskResult
-from src.observability.metrics import http_trace
 from src.push_channel.manager import UnifiedPushManager, build_push_manager
 from src.services.notifications import current_change, flush_standalone
 from src.settings.config import AppConfig
@@ -39,7 +38,7 @@ class BaseMonitor(ABC):
         self.config = config
         self.session = session
         self._own_session = False
-        self._anonymous = {}
+        self._anonymous: dict[str, tuple[ClientSession, bool]] = {}
         self.db: AsyncDatabase | None = None
         self.push: UnifiedPushManager | None = None
         self.logger = logging.getLogger(self.__class__.__name__)
@@ -48,7 +47,7 @@ class BaseMonitor(ABC):
         """获取或创建HTTP会话"""
         if self.session is None:
             self.session = aiohttp.ClientSession(
-                trace_configs=[http_trace()],
+                trace_configs=[platform_trace()],
                 timeout=aiohttp.ClientTimeout(
                     total=getattr(self.config, f"{self.platform_name}_request_timeout_seconds", 10)
                 ),
@@ -76,7 +75,9 @@ class BaseMonitor(ABC):
         if self.push is None:
             self.logger.warning("未配置任何推送通道，推送功能将不可用")
 
-    async def run_targets(self, targets: list[str], concurrency: int, process) -> TaskResult:
+    async def run_targets(
+        self, targets: list[str], concurrency: int, process, *, unresolved: int = 0
+    ) -> TaskResult:
         """单轮目标去重。固定数量的协程消费迭代器，避免为大列表创建等量任务。"""
         ids = list(dict.fromkeys(targets))
         pending = iter(ids)
@@ -95,7 +96,7 @@ class BaseMonitor(ABC):
         async with asyncio.TaskGroup() as group:
             for _ in range(min(concurrency, len(ids))):
                 group.create_task(worker())
-        return TaskResult.targets(results)
+        return TaskResult.targets(results, unresolved=unresolved)
 
     async def read_targets(self, sql: str, key: str, targets) -> list[tuple]:
         """表和列来自平台常量，仅将目标作为绑定参数。"""
@@ -109,7 +110,7 @@ class BaseMonitor(ABC):
             )
         return rows
 
-    async def save_snapshot(self, sql: str, params: dict) -> bool:
+    async def save_snapshot(self, sql: str, params: dict) -> None:
         change = current_change.get()
         if change and change.destinations:
             if change.sql:
@@ -123,7 +124,6 @@ class BaseMonitor(ABC):
             )
             if not await write(sql, params):
                 raise RuntimeError("监控快照保存失败")
-        return True
 
     async def send_push_news(self, **kwargs) -> None:
         """发送推送消息；未配置推送通道时静默跳过。"""
