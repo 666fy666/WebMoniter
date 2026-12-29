@@ -7,6 +7,18 @@ site_url: https://666fy666.github.io/WebMoniter/
 docs_dir: .
 site_dir: ../site
 
+# 保留仓库中的素材说明和历史文件清单，站点只发布用户可用的资料。
+exclude_docs: |
+  assets/screenshots/README.md
+  assets/validation/refactor-*
+  mkdocs.yml
+
+validation:
+  nav:
+    omitted_files: warn
+  links:
+    anchors: warn
+
 repo_name: 666fy666/WebMoniter
 repo_url: https://github.com/666fy666/WebMoniter
 edit_uri: edit/main/docs/
@@ -37,7 +49,8 @@ theme:
     - navigation.tabs
     - navigation.tabs.sticky
     - navigation.sections
-    - navigation.expand
+    - navigation.path
+    - navigation.footer
     - navigation.top
     - search.suggest
     - search.highlight
@@ -61,39 +74,52 @@ markdown_extensions:
       permalink: true
   - pymdownx.critic
   - pymdownx.details
-  - pymdownx.superfences
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
   - pymdownx.tabbed:
       alternate_style: true
   - tables
 
 nav:
   - 首页: index.md
-  - 快速开始:
-    - 安装与运行: installation.md
-    - Docker 部署与维护: DEPLOYMENT.md
-    - 青龙面板部署: QINGLONG.md
-  - 使用指南:
-    - 配置与设置:
-      - 配置说明: guides/config.md
+  - 开始使用:
+      - 选择安装方式: installation.md
+      - 运行第一个监控: getting-started/first-monitor.md
       - Web 管理界面: guides/web-ui.md
-    - 任务管理:
-      - 任务概览: guides/tasks.md
-      - 监控任务详解: guides/tasks/monitors.md
-      - 定时任务详解: guides/tasks/checkin.md
-    - 推送与通知:
-      - 推送通道配置: guides/push-channels.md
-  - 二次开发:
-    - 架构概览: ARCHITECTURE.md
-    - 重构审查与实测: REFACTOR_AUDIT.md
-    - 二次开发指南: SECONDARY_DEVELOPMENT.md
-    - API 参考: API.md
-  - 帮助与支持:
-    - 常见问题: faq.md
+      - 青龙独立运行: QINGLONG.md
+  - 任务配置:
+      - 配置文件与参数: guides/config.md
+      - 按任务查找: guides/tasks.md
+      - 平台监控: guides/tasks/monitors.md
+      - 定时任务:
+          - 通用设置与微博: guides/tasks/checkin.md
+          - 浏览器签到: guides/tasks/browser.md
+          - 网盘与网络服务: guides/tasks/cloud.md
+          - 社区与内容平台: guides/tasks/community.md
+          - 会员、积分与抽奖: guides/tasks/rewards.md
+          - 通知、维护与示例: guides/tasks/utilities.md
+  - 消息推送:
+      - 选择与分配通道: guides/push-channels.md
+      - 企业微信、钉钉与飞书: guides/channels/work.md
+      - Telegram 与 QQ: guides/channels/chat.md
+      - 手机与微信通知: guides/channels/mobile.md
+      - 邮件、Webhook 与自建服务: guides/channels/services.md
+  - 运维排障:
+      - Docker 部署与维护: DEPLOYMENT.md
+      - 常见问题与排障: faq.md
+  - 开发参考:
+      - 系统架构: ARCHITECTURE.md
+      - API v1: API.md
+      - 扩展任务与通道: SECONDARY_DEVELOPMENT.md
+      - 测试与验证: development/testing.md
   - 其他语言:
-    - English: README.en-US.md
-    - Español: README.es-ES.md
-    - 日本語: README.ja-JP.md
-    - 한국어: README.ko-KR.md
+      - English: README.en-US.md
+      - Español: README.es-ES.md
+      - 日本語: README.ja-JP.md
+      - 한국어: README.ko-KR.md
 
 extra:
   social:

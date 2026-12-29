@@ -5,7 +5,7 @@
 1. 环境变量配置加载（青龙用户通过环境变量配置参数）
 2. QLAPI 推送通道（兼容青龙内置通知）
 
-使用方式：在青龙面板中添加定时任务，执行 src/ql/ 目录下对应的脚本即可。
+使用方式：在青龙面板中添加定时任务，执行 python -m src.ql <task_id>。
 环境变量命名规范见 docs/QINGLONG.md。
 """
 
@@ -140,7 +140,6 @@ def load_config_from_env(task_id: str | None = None) -> dict:
         ("IQIYI_COOKIES", "iqiyi_cookies"),
         ("QTW_COOKIES", "qtw_cookies"),
         ("KUAKE_COOKIES", "kuake_cookies"),
-        ("FR_COOKIE", "fr_cookie"),
     ]:
         val = _env(cookie_key)
         if val:

@@ -98,4 +98,4 @@ docker compose -f docker/docker-compose.full.yml logs --tail=100 web-monitor
 
 `up --pull always` 会拉取镜像，并在镜像变化时重建容器，保留挂载卷。单独执行 `docker pull` 只下载镜像，`restart` 也不会切换容器镜像。无需先执行 `down`，不要用会删除数据卷的 `down -v`。详见 [Docker Compose up](https://docs.docker.com/reference/cli/docker/compose/up/) 与 [pull](https://docs.docker.com/reference/cli/docker/compose/pull/)。
 
-`down` 与 `down --volumes` 的清理范围见 [Docker Compose down](https://docs.docker.com/reference/cli/docker/compose/down/)。镜像测量和验收边界见 [审查报告](../docs/REFACTOR_AUDIT.md)；仓库中的代码是否已进入远程镜像，请以对应发布工作流和镜像 digest 为准。
+`down` 与 `down --volumes` 的清理范围见 [Docker Compose down](https://docs.docker.com/reference/cli/docker/compose/down/)。镜像体积测量和压力测试见[容器验证](../docs/DEPLOYMENT.md#container-checks)。仓库中的代码是否已进入远程镜像，请以对应发布工作流和镜像 digest 为准。
