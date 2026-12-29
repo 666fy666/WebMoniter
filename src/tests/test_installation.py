@@ -17,7 +17,17 @@ from src.settings.initialize import initialize_config
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_initial_configuration_disables_business_and_keeps_comments(tmp_path):
+def test_initial_configuration_disables_business_and_keeps_comments(tmp_path, monkeypatch):
+    # Windows 的 stat 仅提供只读标记，另核实原子创建时传给操作系统的权限。
+    modes = []
+    original_open = os.open
+
+    def record_open(path, flags, mode=0o777, **kwargs):
+        if flags & os.O_CREAT and Path(path).parent == destination.parent:
+            modes.append(mode)
+        return original_open(path, flags, mode, **kwargs)
+
+    monkeypatch.setattr(os, "open", record_open)
     destination = tmp_path / "config/config.yml"
     assert initialize_config(ROOT / "config/config.yml.sample", destination)
     document = YAML().load(destination)
@@ -37,7 +47,9 @@ def test_initial_configuration_disables_business_and_keeps_comments(tmp_path):
     assert document["push_channel"] == []
     check(document)
     assert "#" in destination.read_text()
-    assert destination.stat().st_mode & 0o777 == 0o600
+    assert modes == [0o600]
+    if os.name == "posix":
+        assert destination.stat().st_mode & 0o777 == 0o600
     assert list(destination.parent.iterdir()) == [destination]
     config = AppConfig(**load_config_from_yml(str(destination)))
     assert config.weibo_cookie_refresh_time == "21:00"
@@ -212,14 +224,14 @@ def test_shell_installer_dispatch_and_failure(tmp_path, mode, exit_code):
     executable.chmod(0o755)
     result = subprocess.run(
         [
-            "bash",
-            str(checkout / "install.sh"),
+            shutil.which("bash") or "bash",
+            (checkout / "install.sh").as_posix(),
             mode,
             *(["--prepare-only", "--no-browser"] if mode == "source" else []),
         ],
         env={
             **os.environ,
-            "PATH": f"{binary_dir}:{os.environ['PATH']}",
+            "PATH": f"{binary_dir}{os.pathsep}{os.environ['PATH']}",
             "CAPTURED": str(captured),
             "INSTALL_EXIT": str(exit_code),
         },
@@ -240,6 +252,9 @@ def test_shell_installer_dispatch_and_failure(tmp_path, mode, exit_code):
             "--no-browser",
         ]
     else:
-        assert str(checkout / "compose.yaml") in args
+        compose = (checkout / "compose.yaml").as_posix()
+        if os.name == "nt":
+            compose = "/" + compose[0].lower() + compose[2:]
+        assert compose in args
         assert "--wait" in args and "always" in args
         assert ("已启动" in result.stdout) is (exit_code == 0)

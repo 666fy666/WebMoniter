@@ -149,7 +149,9 @@ class ExecutionService:
                         await db.execute(
                             f"ALTER TABLE runs ADD COLUMN {name} {kind} NOT NULL DEFAULT 0"
                         )
-                await db.execute("CREATE INDEX IF NOT EXISTS runs_created ON runs(created_at DESC)")
+                # 反向扫描升序索引同时满足 created_at DESC、rowid DESC。
+                await db.execute("DROP INDEX IF EXISTS runs_created")
+                await db.execute("CREATE INDEX IF NOT EXISTS runs_chronological ON runs(created_at)")
                 await db.execute(
                     "CREATE INDEX IF NOT EXISTS runs_job ON runs(job_id, created_at DESC)"
                 )

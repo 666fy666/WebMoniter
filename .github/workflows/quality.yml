@@ -41,6 +41,19 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+          MYSQL_DATABASE: wm_ci_only
+          MYSQL_USER: wm_ci
+          MYSQL_PASSWORD: ci-only-local
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1"
+          --health-interval=5s --health-timeout=5s --health-retries=20
     steps:
       - uses: actions/checkout@v5
       - run: bash -n install.sh && sh -n docker/docker-entrypoint.sh
@@ -57,6 +70,11 @@ jobs:
       - run: uv sync --frozen --extra dev --extra rainyun
       - run: .venv/bin/ruff check .
       - run: .venv/bin/python -m pytest -q
+      - run: .venv/bin/python -m scripts.performance_regression
+      - run: .venv/bin/python -m scripts.mysql_regression
+        env:
+          WM_CI_MYSQL_PASSWORD: ci-only-local
+          WM_CI_MYSQL_PORT: ${{ job.services.mysql.ports[3306] }}
 
   frontend:
     needs: changes

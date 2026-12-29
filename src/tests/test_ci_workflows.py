@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -31,7 +32,7 @@ def workflow(name):
 def test_required_check_gate(changes, code, backend, frontend, success):
     script = workflow("quality.yml")["jobs"]["checks"]["steps"][0]["run"]
     result = subprocess.run(
-        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+        [shutil.which("bash") or "bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
         env={
             **os.environ,
             "CHANGES_RESULT": changes,
@@ -81,11 +82,11 @@ def test_manifest_publish_guard(tmp_path, digests, architectures, success):
     )
     docker.chmod(0o755)
     result = subprocess.run(
-        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+        [shutil.which("bash") or "bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
         cwd=directory,
         env={
             **os.environ,
-            "PATH": f"{binary_dir}:{os.environ['PATH']}",
+            "PATH": f"{binary_dir}{os.pathsep}{os.environ['PATH']}",
             "CALLS": str(calls),
             "MANIFEST": str(manifest),
             "IMAGE": "example/webmoniter",

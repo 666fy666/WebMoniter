@@ -16,11 +16,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends binutils \
 COPY pyproject.toml uv.lock ./
 COPY docker/prune-dependencies.sh /tmp/prune-dependencies.sh
 
-FROM dependencies AS slim-dependencies
+FROM dependencies AS base-dependencies
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-install-project --no-editable
+
+FROM base-dependencies AS slim-dependencies
 RUN sh /tmp/prune-dependencies.sh
 
-FROM dependencies AS full-dependencies
+FROM base-dependencies AS full-dependencies
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-install-project --no-editable --extra rainyun
 RUN sh /tmp/prune-dependencies.sh
 RUN /app/.venv/bin/python -c "import numpy, onnxruntime, cv2, ddddocr"

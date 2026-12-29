@@ -15,6 +15,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from collections import deque
 from pathlib import Path
 
 
@@ -86,7 +87,8 @@ def run(image: str, seconds: int, output: Path, *, smoke_only: bool = False):
         image,
         env=environment,
     )
-    latencies, errors = [], []
+    latencies, errors = deque(maxlen=100000), deque(maxlen=20)
+    totals = []
     browser = None
     started = time.monotonic()
     try:
@@ -161,7 +163,12 @@ def run(image: str, seconds: int, output: Path, *, smoke_only: bool = False):
                 )
             )
             json.load(response)
-            paths = ["/api/v1/tasks", "/api/v1/data/weibo?page_size=50", "/api/v1/logs"]
+            paths = [
+                "/api/v1/overview",
+                "/api/v1/tasks",
+                "/api/v1/data/weibo?page_size=50",
+                "/api/v1/logs",
+            ]
             index = 0
             while time.monotonic() < deadline:
                 start = time.perf_counter()
@@ -173,6 +180,7 @@ def run(image: str, seconds: int, output: Path, *, smoke_only: bool = False):
                     errors.append(type(exc).__name__)
                 index += 1
                 time.sleep(0.1)
+            totals.append(index)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
             futures = [pool.submit(visitor) for _ in range(3)]
@@ -191,12 +199,13 @@ def run(image: str, seconds: int, output: Path, *, smoke_only: bool = False):
             "duration_seconds": seconds,
             "visitors": 3,
             "local_monitor_snapshots": 50,
-            "requests": len(latencies),
+            "requests": sum(totals),
+            "latency_window": len(latencies),
             "api_p95_ms": ordered[int((len(ordered) - 1) * 0.95)] if ordered else None,
             "memory_peak_bytes": peak,
             "startup_seconds": startup,
             "browser_model_smoke": browser_ok,
-            "errors": errors[:20],
+            "errors": list(errors),
             "oom_killed": state["OOMKilled"],
             "limits": {"memory_mib": 1536, "cpu": 1.75, "swap": False},
             "scope": "Local fixtures; five serial browser/model sessions; no external platform requests",

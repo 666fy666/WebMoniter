@@ -127,3 +127,4 @@ docs/
 
 # Local source bootstrap tools and build cache
 .runtime/
+.cache/

@@ -7,4 +7,4 @@ find /app/.venv -type f \( -name '*.pyc' -o -name '*.pyo' -o -name '*.pyi' -o -n
 find /app/.venv -type f -name '*.so' \
     ! -path '*.libs/*' ! -path '*/numpy/*' ! -path '*/onnxruntime/*' ! -path '*/cv2/*' \
     -exec strip --strip-unneeded {} +
-/app/.venv/bin/python -c 'import aiohttp, uvloop, argon2, cryptography, yaml; from PIL import Image; from Crypto.Cipher import AES'
+/app/.venv/bin/python -c 'import psutil, aiohttp, uvloop, argon2, cryptography, yaml; from PIL import Image; from Crypto.Cipher import AES'
