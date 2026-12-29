@@ -6,6 +6,7 @@ import logging
 from aiohttp import ClientSession
 
 from src.core.http import anonymous_session
+from src.observability.metrics import counts
 from src.push_channel import get_push_channel
 from src.push_channel.cute_copy import style_push_description, style_push_title
 from src.push_channel.rich_text import RichText
@@ -310,13 +311,17 @@ class UnifiedPushManager:
         try:
             # 将 send_news 的参数转换为 push 方法的参数
             # description 作为 content，to_url 作为 jump_url，picurl 作为 pic_url
-            await channel.push(
+            counts["push_attempts"] += 1
+            sent = await channel.push(
                 title=title,
                 content=description,
                 jump_url=to_url,
                 pic_url=picurl if picurl else None,
                 extend_data=extend_data,
             )
+            if sent is False:
+                raise RuntimeError("渠道返回失败")
+            counts["push_success"] += 1
             return {"status": "success"}
         except Exception:
             raise

@@ -6,6 +6,7 @@ export default defineConfig({
   workers: 1,
   retries: 0,
   use: {
+    channel: process.env.PLAYWRIGHT_CHANNEL,
     baseURL: 'http://127.0.0.1:8877',
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
@@ -22,7 +23,10 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: '../.venv/bin/python ../scripts/ui_test_server.py',
+    command:
+      process.platform === 'win32'
+        ? '..\\.venv\\Scripts\\python.exe ../scripts/ui_test_server.py'
+        : '../.venv/bin/python ../scripts/ui_test_server.py',
     url: 'http://127.0.0.1:8877/health/live',
     reuseExistingServer: false,
     timeout: 30000,

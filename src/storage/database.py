@@ -15,6 +15,7 @@ from typing import Any
 import aiosqlite
 
 from src.core.paths import DB_PATH
+from src.observability.metrics import measured_lock
 from src.storage.mysql_backend import (
     NOTIFY_INSERT,
     SYNC_BATCH_SIZE,
@@ -98,7 +99,7 @@ _readers_idle = asyncio.Event()
 @asynccontextmanager
 async def _read_lease():
     global _readers
-    async with _database_operation_lock:
+    async with measured_lock(_database_operation_lock):
         pool = _mysql_pool if _active_backend == "mysql" else None
         if pool is not None:
             _readers += 1
@@ -457,7 +458,7 @@ class AsyncDatabase:
                     except Exception as exc:
                         if not is_mysql_connection_error(exc):
                             raise
-            async with _database_operation_lock:
+            async with measured_lock(_database_operation_lock):
                 if pool is not _mysql_pool:
                     continue
                 if pool is not None:
@@ -473,7 +474,7 @@ class AsyncDatabase:
         await self._ensure_connection()
         await _ensure_hybrid_runtime()
         try:
-            async with _database_operation_lock:
+            async with measured_lock(_database_operation_lock):
                 _write_version += 1
                 if _active_backend == "mysql" and _mysql_pool is not None:
                     try:
@@ -862,7 +863,7 @@ async def calibrate_sqlite_mirror() -> bool:
                 if pool is None:
                     return False
                 path = await stack.enter_async_context(_stage_mysql(pool))
-            async with _database_operation_lock:
+            async with measured_lock(_database_operation_lock):
                 if (
                     pool is not _mysql_pool
                     or _shared_connection is None
@@ -876,7 +877,7 @@ async def calibrate_sqlite_mirror() -> bool:
                 _status_message = "MySQL 主库与 SQLite 镜像已同步"
                 return True
     except Exception as exc:
-        async with _database_operation_lock:
+        async with measured_lock(_database_operation_lock):
             if pool is _mysql_pool and pool is not None:
                 if is_mysql_connection_error(exc):
                     await _activate_sqlite_fallback_locked("MySQL 校准时断连，已回退 SQLite")
@@ -907,7 +908,7 @@ async def reconfigure_database(config=None, *, force: bool = False) -> dict[str,
             _start_maintenance_task()
             return await get_database_status()
 
-        async with _database_operation_lock:
+        async with measured_lock(_database_operation_lock):
             old_pool = _mysql_pool
             _mysql_pool = None
             if old_pool is not None:
@@ -1060,7 +1061,7 @@ async def close_shared_connection():
         except asyncio.CancelledError:
             pass
 
-    async with _database_operation_lock:
+    async with measured_lock(_database_operation_lock):
         pool = _mysql_pool
         _mysql_pool = None
         await _retire_pool(pool)

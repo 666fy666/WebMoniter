@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { api } from '../src/api'
+import { api, mergeTasks, type Task } from '../src/api'
 afterEach(() => {
   vi.unstubAllGlobals()
 })
@@ -22,4 +22,14 @@ test('safe API errors preserve status and field information', async () => {
       .mockResolvedValue({ ok: false, status: 409, json: async () => ({ detail: '配置已变化' }) }),
   )
   await expect(api('/config')).rejects.toMatchObject({ status: 409, message: '配置已变化' })
+})
+
+test('task deltas preserve unchanged rows and reset after restart', () => {
+  const old = [{ job_id: 'a' }, { job_id: 'b' }] as Task[]
+  const update = { version: '2', reset: false, tasks: [{ job_id: 'a', enabled: true } as Task] }
+  const next = mergeTasks(old, update)
+  expect(next[0].enabled).toBe(true)
+  expect(next[1]).toBe(old[1])
+  expect(mergeTasks(next, { ...update, tasks: [] })).toBe(next)
+  expect(mergeTasks(next, { ...update, reset: true })).toEqual(update.tasks)
 })

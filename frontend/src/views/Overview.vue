@@ -1,18 +1,56 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { api, dateTime, statusLabels, type Task, type Run } from '../api'
+import {
+  api,
+  dateTime,
+  statusLabels,
+  mergeTasks,
+  runSummary,
+  type TaskDelta,
+  type Task,
+  type Run,
+} from '../api'
 import { usePolling } from '../composables'
 import Icon from '../components/Icon.vue'
 const tasks = ref<Task[]>([])
 const runs = ref<Run[]>([])
+interface Metrics {
+  cpu?: number
+  rss_mb?: number
+  children_mb?: number
+  media_mb?: number
+  lag_ms?: number
+  queued: number
+  queue_p95_ms: number | null
+  p50_ms: number | null
+  p95_ms: number | null
+  p99_ms: number | null
+  db_p95_ms: number | null
+  http_requests: number
+  push_success: number
+  push_attempts: number
+  browser_started: number
+  browser_reaped: number
+  platforms: Record<string, [number, number]>
+}
+const metrics = ref<Metrics>()
+let version = ''
 const { error } = usePolling(async (signal) => {
-  const [a, b] = await Promise.all([
-    api<{ tasks: Task[] }>('/tasks', { signal }),
-    api<{ runs: Run[] }>('/runs?limit=8', { signal }),
-  ])
-  tasks.value = a.tasks
-  runs.value = b.runs
+  const delta = await api<TaskDelta & { runs?: Run[]; metrics: Metrics }>(
+    '/overview?version=' + version,
+    { signal },
+  )
+  tasks.value = mergeTasks(tasks.value, delta)
+  if (delta.runs) runs.value = delta.runs
+  metrics.value = delta.metrics
+  version = delta.version
 })
+function value(n: number | null | undefined, unit: string) {
+  return n == null ? '—' : n.toLocaleString('zh-CN') + unit
+}
+function rate(a: number, b: number) {
+  return b ? value(Math.round((a / b) * 1000) / 10, '%') : '—'
+}
 const active = computed(() => tasks.value.filter((t) => t.enabled).length)
 const working = computed(
   () => tasks.value.filter((t) => ['queued', 'running'].includes(t.last_run?.status || '')).length,
@@ -20,7 +58,7 @@ const working = computed(
 const failed = computed(
   () =>
     tasks.value.filter((t) =>
-      ['failed', 'timeout', 'interrupted'].includes(t.last_run?.status || ''),
+      ['failed', 'partial', 'timeout', 'interrupted'].includes(t.last_run?.status || ''),
     ).length,
 )
 function name(id: string) {
@@ -78,6 +116,62 @@ function name(id: string) {
         <p>查看日志了解执行详情</p>
       </article>
     </div>
+    <details class="performance surface" v-if="metrics" open>
+      <summary>运行性能</summary>
+      <dl>
+        <div>
+          <dt>CPU · 主进程</dt>
+          <dd>{{ value(metrics.cpu, '%') }}</dd>
+        </div>
+        <div>
+          <dt>内存 · 主进程 / 子进程</dt>
+          <dd>{{ value(metrics.rss_mb, ' MiB') }} / {{ value(metrics.children_mb, ' MiB') }}</dd>
+        </div>
+        <div>
+          <dt>事件循环延迟</dt>
+          <dd>{{ value(metrics.lag_ms, ' ms') }}</dd>
+        </div>
+        <div>
+          <dt>媒体目录</dt>
+          <dd>{{ value(metrics.media_mb, ' MiB') }}</dd>
+        </div>
+        <div>
+          <dt>等待执行 · 排队 P95</dt>
+          <dd>{{ metrics.queued }} 项 · {{ value(metrics.queue_p95_ms, ' ms') }}</dd>
+        </div>
+        <div>
+          <dt>任务耗时 P50 / P95 / P99（ms）</dt>
+          <dd>
+            {{
+              [metrics.p50_ms, metrics.p95_ms, metrics.p99_ms].map((n) => value(n, '')).join(' / ')
+            }}
+          </dd>
+        </div>
+        <div>
+          <dt>数据库锁等待 P95</dt>
+          <dd>{{ value(metrics.db_p95_ms, ' ms') }}</dd>
+        </div>
+        <div>
+          <dt>监控及公共 HTTP 请求</dt>
+          <dd>{{ metrics.http_requests }} 次</dd>
+        </div>
+        <div>
+          <dt>推送成功率</dt>
+          <dd>
+            {{ rate(metrics.push_success, metrics.push_attempts) }} · {{ metrics.push_attempts }} 次
+          </dd>
+        </div>
+        <div>
+          <dt>浏览器启动 / 回收</dt>
+          <dd>{{ metrics.browser_started }} / {{ metrics.browser_reaped }}</dd>
+        </div>
+        <div v-for="(pair, id) in metrics.platforms" :key="id">
+          <dt>{{ name(String(id)) }}成功率</dt>
+          <dd>{{ rate(pair[0], pair[1]) }} · {{ pair[1] }} 个目标</dd>
+        </div>
+      </dl>
+      <small class="muted">耗时分位数取最近 1,024 次采样，计数与成功率从服务启动时累计。</small>
+    </details>
     <div class="section-heading">
       <h2>最近发生</h2>
       <RouterLink to="/tasks" class="text-link"
@@ -91,7 +185,9 @@ function name(id: string) {
         /></span>
         <div class="grow">
           <strong>{{ name(run.job_id) }}</strong
-          ><small>{{ dateTime(run.created_at) }}</small>
+          ><small>{{
+            [dateTime(run.created_at), runSummary(run)].filter(Boolean).join(' · ')
+          }}</small>
         </div>
         <span class="badge" :data-status="run.status">{{ statusLabels[run.status] }}</span>
       </div>
@@ -103,3 +199,30 @@ function name(id: string) {
     </div>
   </section>
 </template>
+
+<style scoped>
+.performance {
+  margin-top: 20px;
+  padding: 20px 24px;
+  font-variant-numeric: tabular-nums;
+}
+summary {
+  font-weight: 650;
+  cursor: pointer;
+}
+dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 18px;
+  margin: 20px 0;
+}
+dt {
+  color: var(--muted);
+  font-size: 13px;
+}
+dd {
+  margin: 5px 0 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+</style>

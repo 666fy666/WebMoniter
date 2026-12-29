@@ -11,6 +11,11 @@ export interface Run {
   started_at: number | null
   finished_at: number | null
   message: string
+  total: number
+  succeeded: number
+  failed: number
+  skipped: number
+  duration_ms: number
 }
 export interface Task {
   job_id: string
@@ -91,4 +96,22 @@ export function dateTime(value: number | string | null | undefined) {
         hour12: false,
       })
     : '—'
+}
+
+export interface TaskDelta {
+  version: string
+  reset: boolean
+  tasks: Task[]
+}
+export function mergeTasks(current: Task[], delta: TaskDelta): Task[] {
+  if (delta.reset || !current.length) return delta.tasks
+  if (!delta.tasks.length) return current
+  const changes = new Map(delta.tasks.map((task) => [task.job_id, task]))
+  return current.map((task) => changes.get(task.job_id) ?? task)
+}
+export function runSummary(run: Run) {
+  const parts = []
+  if (run.total) parts.push(`${run.succeeded}/${run.total} 成功`)
+  if (run.finished_at && run.started_at) parts.push(`${(run.duration_ms / 1000).toFixed(2)} 秒`)
+  return parts.join(' · ')
 }

@@ -15,7 +15,7 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="webmoniter-ui-") as directory:
         runtime = Path(directory)
-        sample = yaml.safe_load((ROOT / "config/config.yml.sample").read_text())
+        sample = yaml.safe_load((ROOT / "config/config.yml.sample").read_text(encoding="utf-8"))
         for section in sample.values():
             if isinstance(section, dict):
                 if "enable" in section:
@@ -24,7 +24,9 @@ def main():
                     section["enabled"] = False
         sample["push_channel"] = []
         sample["log_cleanup"]["enable"] = True
-        (runtime / "config.yml").write_text(yaml.safe_dump(sample, allow_unicode=True))
+        (runtime / "config.yml").write_text(
+            yaml.safe_dump(sample, allow_unicode=True), encoding="utf-8"
+        )
         os.environ["WEBMONITER_DATA_DIR"] = str(runtime / "data")
         os.environ["WEBMONITER_LOG_DIR"] = str(runtime / "logs")
         os.environ["WEBMONITER_CONFIG_FILE"] = str(runtime / "config.yml")

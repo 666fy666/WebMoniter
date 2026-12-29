@@ -11,6 +11,7 @@ from aiohttp import ClientSession, ClientTimeout
 from src.jobs.registry import register_monitor
 from src.jobs.task_outcome import TASK_SKIPPED, TaskResult
 from src.monitors.base import BaseMonitor
+from src.observability.metrics import http_trace
 from src.services.notifications import snapshot
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours
 
@@ -42,6 +43,7 @@ class BilibiliMonitor(BaseMonitor):
     async def _get_session(self) -> ClientSession:
         if self.session is None:
             self.session = aiohttp.ClientSession(
+                trace_configs=[http_trace()],
                 headers={
                     "User-Agent": BILIBILI_USER_AGENT,
                     "Accept": "application/json, text/plain, */*",

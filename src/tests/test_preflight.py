@@ -73,8 +73,8 @@ def test_browser_required_only_when_browser_tasks_enabled():
 
 
 def test_localhost_proxy_bypass_preserves_existing_entries(monkeypatch):
-    monkeypatch.setenv("NO_PROXY", "internal.example")
     monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.setenv("NO_PROXY", "internal.example")
 
     preflight._ensure_localhost_proxy_bypass()
 

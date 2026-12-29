@@ -24,6 +24,7 @@ dependencies = [
     "pillow>=10.0.0",
     "rsa>=4.9",
     "pycryptodome>=3.19.0",
+    "psutil>=6.1",
 ]
 
 [project.optional-dependencies]

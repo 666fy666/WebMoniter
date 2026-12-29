@@ -12,6 +12,7 @@ from aiohttp import ClientSession, ClientTimeout
 from src.core.http import fetch_hitokoto_quote
 from src.jobs.task_outcome import TASK_SKIPPED, TaskResult
 from src.monitors.base import BaseMonitor, CookieExpiredError
+from src.observability.metrics import http_trace
 from src.services.notifications import snapshot
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours
 
@@ -49,6 +50,7 @@ class HuyaMonitor(BaseMonitor):
         """获取或创建session"""
         if self.session is None:
             self.session = aiohttp.ClientSession(
+                trace_configs=[http_trace()],
                 headers={
                     "User-Agent": HUYA_USER_AGENT,
                     "Cookie": HUYA_COOKIE,

@@ -17,6 +17,7 @@ from src.monitors.kuaishou_targets import (
     prune_targets,
     target_key,
 )
+from src.observability.metrics import http_trace
 from src.services.notifications import snapshot
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours
 
@@ -88,6 +89,7 @@ class KuaishouMonitor(BaseMonitor):
         url = checked_url(target)
         # 短链请求使用独立、无 Cookie 的会话，逐跳检查目标，避免凭据泄漏。
         async with aiohttp.ClientSession(
+            trace_configs=[http_trace()],
             cookie_jar=aiohttp.DummyCookieJar(),
             timeout=aiohttp.ClientTimeout(total=10),
             headers={"User-Agent": _USER_AGENT},

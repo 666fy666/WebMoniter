@@ -9,6 +9,8 @@ from typing import Literal
 import aiohttp
 import certifi
 
+from src.observability.metrics import http_trace
+
 logger = logging.getLogger(__name__)
 
 
@@ -41,6 +43,7 @@ def anonymous_session(purpose: Purpose) -> tuple[aiohttp.ClientSession, bool]:
         return _sessions[purpose], False
     limit, timeout = _limits[purpose]
     session = aiohttp.ClientSession(
+        trace_configs=[http_trace()],
         cookie_jar=aiohttp.DummyCookieJar(),
         connector=create_certifi_connector(limit=limit),
         timeout=aiohttp.ClientTimeout(total=timeout),
@@ -72,7 +75,7 @@ async def fetch_hitokoto_quote(
         ) as resp:
             if resp.status == 200:
                 hitokoto = await resp.json()
-                return f'\n{hitokoto.get("hitokoto", "")} —— {hitokoto.get("from", "")}\n'
+                return f"\n{hitokoto.get('hitokoto', '')} —— {hitokoto.get('from', '')}\n"
     except Exception as exc:
         logger.debug("获取一言语录失败: %s", exc)
     finally:

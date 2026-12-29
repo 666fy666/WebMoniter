@@ -6,6 +6,7 @@ import hmac
 import json
 import secrets
 from dataclasses import asdict
+from functools import lru_cache
 from pathlib import Path
 
 import yaml
@@ -120,8 +121,9 @@ async def write_config(
     await run_write_transaction(path, build)
 
 
+@lru_cache(maxsize=1)
 def metadata() -> dict:
-    sample = yaml.safe_load((PROJECT_ROOT / "config/config.yml.sample").read_text())
+    sample = yaml.safe_load((PROJECT_ROOT / "config/config.yml.sample").read_text(encoding="utf-8"))
     schema = AppConfig.model_json_schema()["properties"]
     accounts = {spec.section_key: list(spec.fields) for spec in MULTI_ACCOUNT_SPECS}
     strings = {spec.section_key: spec.yaml_key for spec in MULTI_STRING_SPECS}

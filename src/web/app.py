@@ -47,9 +47,14 @@ async def lifespan(app: FastAPI):
     service = get_execution_service()
     await service.start()
     discover_and_import()
+    from src.observability.metrics import sample_resources
+
+    sampler = asyncio.create_task(sample_resources(), name="resource-sampler")
     try:
         yield
     finally:
+        sampler.cancel()
+        await asyncio.gather(sampler, return_exceptions=True)
         await service.stop()
 
 

@@ -164,7 +164,7 @@ async def get_table_data(
                 count_sql = f"SELECT COUNT(*) FROM {table_name}{where_clause}"
                 count_result = await db.execute_query(count_sql, count_params or None)
                 total = count_result[0][0] if count_result else 0
-                sql = f"{base_sql}{where_clause} LIMIT :limit OFFSET :offset"
+                sql = f"{base_sql}{where_clause} ORDER BY 1 ASC LIMIT :limit OFFSET :offset"
                 rows = await db.execute_query(sql, params)
 
         return await asyncio.to_thread(

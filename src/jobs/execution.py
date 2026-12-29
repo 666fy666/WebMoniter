@@ -19,6 +19,7 @@ import aiosqlite
 from src.core.paths import DATA_DIR
 from src.jobs.metadata import MONITOR_JOB_ENABLE_FIELD_MAP
 from src.jobs.task_outcome import TaskResult
+from src.observability import metrics
 
 logger = logging.getLogger(__name__)
 RunFunction = Callable[[], Awaitable[object]]
@@ -184,7 +185,9 @@ class ExecutionService:
             self.revision = run_id
             self.active[job_id] = run_id
             self.queue.pending[run_id] = resource_for(job_id)
-            task = asyncio.create_task(self._worker(run_id, job_id, func), name=f"job-{job_id}")
+            task = asyncio.create_task(
+                self._worker(run_id, job_id, func, time.monotonic()), name=f"job-{job_id}"
+            )
             self.queue.jobs.add(task)
             task.add_done_callback(self.queue.jobs.discard)
             return {"run_id": run_id, "duplicate": False}
@@ -219,7 +222,7 @@ class ExecutionService:
             await self.db.commit()
             self.revision = uuid.uuid4().hex
 
-    async def _worker(self, run_id, job_id, func) -> None:
+    async def _worker(self, run_id, job_id, func, submitted) -> None:
         queued = True
         try:
             async with AsyncExitStack() as stack:
@@ -228,11 +231,16 @@ class ExecutionService:
                     await stack.enter_async_context(self.queue.slots)
                 self.queue.pending.pop(run_id)
                 queued = False
+                metrics.waits.append((time.monotonic() - submitted) * 1000)
+                started = time.monotonic()
                 await self._update(run_id, "running")
                 async with asyncio.timeout(self.job_timeout):
                     result = await func()
                 if not isinstance(result, TaskResult):
                     result = TaskResult("success" if result is True else "failed")
+                if result.total and job_id.endswith("_monitor"):
+                    metrics.platforms[job_id] += result.succeeded
+                    metrics.platforms[job_id + "_total"] += result.total
                 await self._update(run_id, result.status, result.message, result)
         except asyncio.CancelledError:
             await self._update(run_id, "interrupted", "服务关闭，执行已中断")
@@ -243,6 +251,8 @@ class ExecutionService:
             logger.error("任务执行失败 job=%s error=%s", job_id, type(exc).__name__)
             await self._update(run_id, "failed", "执行失败，请检查任务配置和日志")
         finally:
+            if not queued:
+                metrics.latencies.append((time.monotonic() - started) * 1000)
             self.active.pop(job_id, None)
             self.queue.pending.pop(run_id, None)
 

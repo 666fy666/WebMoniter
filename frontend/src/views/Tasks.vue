@@ -1,6 +1,15 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { api, send, dateTime, statusLabels, type Task } from '../api'
+import {
+  api,
+  send,
+  dateTime,
+  statusLabels,
+  mergeTasks,
+  runSummary,
+  type TaskDelta,
+  type Task,
+} from '../api'
 import { usePolling } from '../composables'
 import { useUI } from '../stores'
 import Icon from '../components/Icon.vue'
@@ -14,8 +23,11 @@ const tabs = [
   { id: 'monitor', name: '平台监控' },
   { id: 'task', name: '定时任务' },
 ]
+let version = ''
 const { error, loading, refresh } = usePolling(async (signal) => {
-  tasks.value = (await api<{ tasks: Task[] }>('/tasks', { signal })).tasks
+  const delta = await api<TaskDelta>('/tasks?version=' + version, { signal })
+  tasks.value = mergeTasks(tasks.value, delta)
+  version = delta.version
 })
 const filtered = computed(() =>
   tasks.value.filter(
@@ -98,6 +110,7 @@ async function run(task: Task) {
           <span class="badge" :data-status="task.last_run?.status || 'idle'">{{
             statusLabels[task.last_run?.status || 'idle']
           }}</span
+          ><small v-if="task.last_run" class="muted">{{ runSummary(task.last_run) }}</small
           ><small v-if="!task.available" class="muted">当前镜像未提供此任务</small>
         </div>
         <span class="small muted next-run"

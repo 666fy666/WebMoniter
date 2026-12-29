@@ -8,6 +8,8 @@ import os
 import signal
 import sys
 
+from src.observability.metrics import counts
+
 _slot = asyncio.Semaphore(1)
 
 
@@ -51,6 +53,7 @@ async def run_browser(operation: str, payload: dict, *, timeout: float = 180) ->
             stderr=asyncio.subprocess.DEVNULL,
             start_new_session=os.name == "posix",
         )
+        counts["browser_started"] += 1
         try:
             raw, _ = await asyncio.wait_for(
                 process.communicate(
@@ -67,3 +70,4 @@ async def run_browser(operation: str, payload: dict, *, timeout: float = 180) ->
         finally:
             # Also reap descendants if the driver failed before it could call quit().
             await asyncio.shield(_terminate(process))
+            counts["browser_reaped"] += 1

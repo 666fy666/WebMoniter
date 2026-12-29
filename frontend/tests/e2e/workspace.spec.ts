@@ -141,3 +141,26 @@ test('switching log source during a request refreshes immediately and drops old 
   await expect(page.getByLabel('日志内容')).toContainText('new task log', { timeout: 2000 })
   await expect(page.getByLabel('日志内容')).not.toContainText('old main log')
 })
+
+test('overview reports local performance and long logs render a bounded window', async ({
+  page,
+}) => {
+  await expect(page.getByText('运行性能', { exact: true })).toBeVisible()
+  await page.route('**/api/v1/logs?*', (route) =>
+    route.fulfill({
+      json: {
+        lines: Array.from({ length: 500 }, (_, i) => 'test-line-' + i),
+        cursor: 'demo',
+        reset: true,
+      },
+    }),
+  )
+  await page.goto('/logs')
+  await expect(page.locator('.log-line')).toHaveCount(120)
+  await page.getByLabel('日志内容').evaluate((el) => {
+    el.scrollTop = el.scrollHeight
+  })
+  await expect(page.getByText('test-line-499', { exact: true })).toBeVisible()
+  await page.getByLabel('搜索日志').fill('test-line-381')
+  await expect(page.locator('.log-line')).toHaveCount(1)
+})

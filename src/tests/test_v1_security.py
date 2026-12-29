@@ -18,6 +18,7 @@ async def test_session_csrf_login_rotation_and_validation_redaction(tmp_path, mo
         transport=httpx.ASGITransport(app=create_web_app()), base_url="http://test"
     ) as client:
         assert (await client.get("/api/v1/tasks")).status_code == 401
+        assert (await client.get("/api/v1/overview")).status_code == 401
         before = (await client.get("/api/v1/session")).json()
         assert not before["authenticated"]
         assert (
@@ -113,3 +114,33 @@ def test_corrupt_auth_fails_closed(tmp_path, monkeypatch):
     monkeypatch.setenv("WEBMONITER_ADMIN_PASSWORD", "test-only-initial-password")
     with pytest.raises(RuntimeError):
         auth.load_auth()
+
+
+@pytest.mark.asyncio
+async def test_overview_delta_and_restart_cache(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from src.jobs.execution import ExecutionService
+    from src.settings.config import AppConfig
+
+    cfg = AppConfig()
+    service = ExecutionService(tmp_path / "runs.db")
+    monkeypatch.setattr(v1, "get_config", lambda: cfg)
+    monkeypatch.setattr(v1, "get_execution_service", lambda: service)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
+    await service.start()
+    try:
+        first = await v1.overview(request)
+        assert first["reset"] and first["tasks"] and first["runs"] == []
+        other = await v1.overview(request, first["version"])
+        assert not other["tasks"] and "runs" not in other
+        assert "queued" in other["metrics"]
+        await service.submit("weibo_monitor", lambda: asyncio.sleep(0, result=True))
+        await service.queue.join()
+        delta = await v1.overview(request, first["version"])
+        assert [row["job_id"] for row in delta["tasks"]] == ["weibo_monitor"]
+        assert delta["runs"][0]["status"] == "success"
+        assert (await v1.tasks(request, "expired"))["reset"]
+    finally:
+        await service.stop()

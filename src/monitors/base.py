@@ -9,6 +9,7 @@ from aiohttp import ClientSession
 
 from src.core.http import anonymous_session
 from src.jobs.task_outcome import TaskResult
+from src.observability.metrics import http_trace
 from src.push_channel.manager import UnifiedPushManager, build_push_manager
 from src.services.notifications import current_change, flush_standalone
 from src.settings.config import AppConfig
@@ -46,7 +47,9 @@ class BaseMonitor(ABC):
     async def _get_session(self) -> ClientSession:
         """获取或创建HTTP会话"""
         if self.session is None:
-            self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10))
+            self.session = aiohttp.ClientSession(
+                trace_configs=[http_trace()], timeout=aiohttp.ClientTimeout(total=10)
+            )
             self._own_session = True
         return self.session
 

@@ -14,6 +14,20 @@ const task = ref(String(route.query.task || '')),
 const filtered = computed(() =>
   lines.value.filter((line) => line.toLowerCase().includes(search.value.toLowerCase())),
 )
+const viewport = ref<HTMLElement>()
+const top = ref(0)
+const rowHeight = 32
+const first = computed(() =>
+  Math.max(0, Math.min(filtered.value.length - 80, Math.floor(top.value / rowHeight) - 10)),
+)
+const visible = computed(() => filtered.value.slice(first.value, first.value + 120))
+function scroll() {
+  top.value = viewport.value?.scrollTop ?? 0
+}
+watch([task, search], () => {
+  if (viewport.value) viewport.value.scrollTop = 0
+  top.value = 0
+})
 let generation = 0
 let pendingRefresh = false
 const { error, loading, refresh } = usePolling(async (signal) => {
@@ -87,19 +101,34 @@ watch(loading, (busy) => {
           >{{ paused ? '已暂停' : '自动更新' }}</span
         ><span>{{ filtered.length }} 行 · 最多保留 2,000 行</span>
       </div>
-      <div class="log-lines" role="region" aria-label="日志内容" :aria-busy="loading" tabindex="0">
+      <div
+        class="log-lines"
+        ref="viewport"
+        @scroll="scroll"
+        role="region"
+        aria-label="日志内容"
+        :aria-busy="loading"
+        tabindex="0"
+      >
+        <div aria-hidden="true" :style="{ height: first * rowHeight + 'px' }"></div>
         <div
-          v-for="(line, index) in filtered"
-          :key="index"
+          v-for="(line, index) in visible"
+          :key="first + index"
           class="log-line"
           :class="{
             'log-error': /ERROR|错误|失败/.test(line),
             'log-warn': /WARNING|警告/.test(line),
           }"
         >
-          <span class="line-number">{{ index + 1 }}</span
+          <span class="line-number">{{ first + index + 1 }}</span
           ><code>{{ line.trimEnd() }}</code>
         </div>
+        <div
+          aria-hidden="true"
+          :style="{
+            height: Math.max(0, filtered.length - first - visible.length) * rowHeight + 'px',
+          }"
+        ></div>
         <div v-if="!filtered.length" class="empty">
           <Icon name="logs" :size="32" />
           <h3>{{ loading ? '正在读取日志…' : '这里还很安静' }}</h3>
