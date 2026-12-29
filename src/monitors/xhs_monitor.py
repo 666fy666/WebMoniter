@@ -73,6 +73,7 @@ class XhsMonitor(BaseMonitor):
                 headers["Cookie"] = self.xhs_config.cookie
             self.session = aiohttp.ClientSession(
                 headers=headers,
+                cookie_jar=aiohttp.DummyCookieJar(),
                 timeout=ClientTimeout(total=15),
             )
             self._own_session = True
@@ -80,6 +81,8 @@ class XhsMonitor(BaseMonitor):
             self.session.headers["User-Agent"] = XHS_USER_AGENT
             if self.xhs_config.cookie:
                 self.session.headers["Cookie"] = self.xhs_config.cookie
+            else:
+                self.session.headers.pop("Cookie", None)
         return self.session
 
     async def load_old_info(self):
@@ -266,6 +269,8 @@ class XhsMonitor(BaseMonitor):
             self.session.headers["User-Agent"] = XHS_USER_AGENT
             if self.xhs_config.cookie:
                 self.session.headers["Cookie"] = self.xhs_config.cookie
+            else:
+                self.session.headers.pop("Cookie", None)
 
         self.logger.debug("开始执行 %s", self.monitor_name)
 

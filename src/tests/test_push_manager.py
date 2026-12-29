@@ -107,6 +107,7 @@ async def test_build_push_manager_skips_and_closes_failed_initialized_channel(mo
     assert push_manager is not None
     assert push_manager.push_channels == [good]
     assert broken.closed is True
+    await push_manager.close()
 
 
 @pytest.mark.asyncio

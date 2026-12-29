@@ -5,6 +5,7 @@ import logging
 
 from aiohttp import ClientSession
 
+from src.core.http import anonymous_session
 from src.push_channel import get_push_channel
 from src.push_channel.cute_copy import style_push_description, style_push_title
 from src.push_channel.rich_text import RichText
@@ -24,7 +25,7 @@ def _truncate_content_to_bytes(content: str, max_bytes: int) -> str:
 
 async def build_push_manager(
     push_channel_list: list[dict] | None,
-    session: ClientSession,
+    session: ClientSession | None,
     logger: logging.Logger,
     *,
     init_fail_prefix: str = "",
@@ -35,7 +36,7 @@ async def build_push_manager(
 
     Args:
         push_channel_list: 推送通道配置列表
-        session: HTTP 会话
+        session: 兼容旧调用，忽略业务会话以隔离平台凭据
         logger: 日志记录器
         init_fail_prefix: 初始化失败日志前缀
         channel_names: 要使用的通道名称列表（可选）。
@@ -54,6 +55,7 @@ async def build_push_manager(
     if channel_names:
         filter_names = set(channel_names)
 
+    session, owned = anonymous_session("push")
     push_channels = []
     for channel_config in push_channel_list:
         if channel_config.get("enable") is False:
@@ -71,6 +73,11 @@ async def build_push_manager(
             if hasattr(channel, "initialize"):
                 await channel.initialize()
             push_channels.append(channel)
+        except asyncio.CancelledError:
+            if channel is not None:
+                push_channels.append(channel)
+            await UnifiedPushManager(push_channels, session, owned=owned).close()
+            raise
         except Exception as e:  # noqa: BLE001
             # 保持日志信息风格可由调用方通过前缀控制
             logger.warning("%s推送通道 %s 初始化失败: %s", init_fail_prefix, name or "未知", e)
@@ -83,15 +90,19 @@ async def build_push_manager(
                     )
 
     if not push_channels:
+        if owned:
+            await session.close()
         return None
 
-    return UnifiedPushManager(push_channels, session)
+    return UnifiedPushManager(push_channels, session, owned=owned)
 
 
 class UnifiedPushManager:
     """统一的推送管理器 - 支持多种推送方式同时发送"""
 
-    def __init__(self, push_channels: list, session: ClientSession | None = None):
+    def __init__(
+        self, push_channels: list, session: ClientSession | None = None, *, owned: bool = False
+    ):
         """
         初始化推送管理器
 
@@ -101,6 +112,7 @@ class UnifiedPushManager:
         """
         self.push_channels = push_channels
         self.session = session
+        self.owned = owned
         self.logger = logging.getLogger(self.__class__.__name__)
 
     def _ensure_content_within_limit(
@@ -316,6 +328,9 @@ class UnifiedPushManager:
                 await channel.close()
             except Exception as e:
                 self.logger.error("关闭推送通道 %s 失败: %s", channel.name, e)
+
+        if self.owned and self.session:
+            await self.session.close()
 
     async def __aenter__(self):
         """异步上下文管理器入口"""

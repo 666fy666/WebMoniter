@@ -69,6 +69,7 @@ class WeiboMonitor(BaseMonitor):
                 },
                 timeout=ClientTimeout(total=10),
                 connector=create_certifi_connector(),
+                cookie_jar=aiohttp.DummyCookieJar(),
             )
             self._own_session = True
         else:
@@ -617,7 +618,7 @@ class WeiboMonitor(BaseMonitor):
             return True
 
         try:
-            session = await self._get_session()
+            session = self.media_session()
 
             # 部分字段可能是用分号拼接的多个候选 URL，这里逐个尝试
             candidates = [u.strip() for u in str(url).split(";") if u.strip()]
@@ -659,7 +660,7 @@ class WeiboMonitor(BaseMonitor):
         if not urls:
             return False
 
-        session = await self._get_session()
+        session = self.media_session()
         last_status: int | None = None
         last_error = ""
 

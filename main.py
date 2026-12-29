@@ -39,6 +39,7 @@ async def _stop_config_watcher(
 
 async def main() -> None:
     """启动顺序：日志 → Web → 业务配置与调度 → 配置热监视 → 阻塞至收到退出信号。"""
+    from src.core.http import close_http, start_http
     from src.core.paths import CONFIG_YAML_FILE, resolve_config_sample_path
     from src.jobs.lifecycle import (
         attach_uvicorn_noise_filter,
@@ -89,6 +90,7 @@ async def main() -> None:
     config_watcher: ConfigWatcher | None = None
     web_warmup_task: asyncio.Task | None = None
     try:
+        start_http()
         await cookie_cache.reset_all()
         await reconfigure_database(config)
 
@@ -134,6 +136,7 @@ async def main() -> None:
         # start() 之后、进入 run_forever 之前若失败，此处仍会 stop 已启动的 watcher
         await _stop_config_watcher(config_watcher, logger)
         await _shutdown_step("Web服务器", shutdown_web_server(server, web_task), logger)
+        await _shutdown_step("HTTP 会话", close_http(), logger)
         await _shutdown_step("数据库连接", close_shared_connection(), logger)
 
 

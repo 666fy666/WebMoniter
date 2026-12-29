@@ -6,6 +6,7 @@ from abc import ABC, abstractmethod
 import aiohttp
 from aiohttp import ClientSession
 
+from src.core.http import anonymous_session
 from src.push_channel.manager import UnifiedPushManager, build_push_manager
 from src.settings.config import AppConfig
 from src.storage.cookie_cache import get_cookie_cache
@@ -34,6 +35,7 @@ class BaseMonitor(ABC):
         self.config = config
         self.session = session
         self._own_session = False
+        self._anonymous = {}
         self.db: AsyncDatabase | None = None
         self.push: UnifiedPushManager | None = None
         self.logger = logging.getLogger(self.__class__.__name__)
@@ -45,17 +47,20 @@ class BaseMonitor(ABC):
             self._own_session = True
         return self.session
 
+    def media_session(self) -> ClientSession:
+        if "media" not in self._anonymous:
+            self._anonymous["media"] = anonymous_session("media")
+        return self._anonymous["media"][0]
+
     async def initialize(self):
         """初始化数据库和推送服务"""
         self.db = AsyncDatabase()
         await self.db.initialize()
 
-        session = await self._get_session()
-
         # 初始化推送通道，按任务配置的通道名称过滤
         self.push = await build_push_manager(
             self.config.push_channel_list,
-            session,
+            None,
             self.logger,
             channel_names=self.push_channel_names,
         )
@@ -77,6 +82,10 @@ class BaseMonitor(ABC):
 
     async def close(self):
         """关闭资源"""
+        for session, owned in self._anonymous.values():
+            if owned:
+                await session.close()
+        self._anonymous.clear()
         if self.db:
             await self.db.close()
         if self.push:
@@ -173,8 +182,12 @@ class BaseMonitor(ABC):
 
     async def __aenter__(self):
         """异步上下文管理器入口"""
-        await self.initialize()
-        return self
+        try:
+            await self.initialize()
+            return self
+        except BaseException:
+            await self.close()
+            raise
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         """异步上下文管理器出口"""
