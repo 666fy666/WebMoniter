@@ -1335,7 +1335,7 @@ async def _get_user_traffic(
 
 async def run_checkin_once() -> bool:
     """执行一次完整的 iKuuu/SSPanel 签到流程（支持多账号：登录 → 签到 → 获取流量信息 → 推送）"""
-    app_config = get_config(reload=True)
+    app_config = get_config(reload=False)
 
     if not app_config.checkin_enable:
         logger.info("ikuuu签到未启用，跳过执行；请在 config.yml 中设置 checkin.enable: true")

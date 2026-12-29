@@ -5,7 +5,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from src.settings.config import AppConfig, get_config
+from src.settings.config import AppConfig, file_fingerprint, get_config
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +48,7 @@ class ConfigWatcher:
         if self.config_path.exists():
             fingerprint = self._fingerprint()
             try:
-                self._last_config = await asyncio.to_thread(get_config, True)
+                self._last_config = await asyncio.to_thread(get_config, False)
                 self._last_fingerprint = fingerprint
                 logger.debug("配置监控器已启动: %s", self.config_path)
             except Exception as e:
@@ -91,7 +91,7 @@ class ConfigWatcher:
                 fingerprint = self._fingerprint()
                 if fingerprint != self._last_fingerprint or self._retry_pending:
                     try:
-                        new_config = await asyncio.to_thread(get_config, True)
+                        new_config = await asyncio.to_thread(get_config, False)
                         if self._retry_pending or self._config_changed(
                             self._last_config, new_config
                         ):
@@ -111,8 +111,7 @@ class ConfigWatcher:
                 await asyncio.sleep(self.check_interval)
 
     def _fingerprint(self) -> tuple[int, ...]:
-        stat = self.config_path.stat()
-        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        return file_fingerprint(self.config_path)
 
     def _config_changed(self, old_config: AppConfig | None, new_config: AppConfig) -> bool:
         """

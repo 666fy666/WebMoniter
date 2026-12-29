@@ -2773,7 +2773,7 @@ class WeiboMonitor(BaseMonitor):
         """CookieCloud 写回后热重载监控 Cookie，并恢复有效状态。"""
         from src.tasks.weibo_cookie_notify import notify_after_cookiecloud_sync
 
-        new_config = get_config(reload=True)
+        new_config = await asyncio.to_thread(get_config, reload=False)
         self.config = new_config
         self.weibo_config = new_config.get_weibo_config()
         if self.session is not None:
@@ -2985,12 +2985,12 @@ class WeiboMonitor(BaseMonitor):
 
 async def run_weibo_monitor() -> TaskResult:
     """运行微博监控任务（支持配置热重载）。由调度器与注册表调用。"""
-    config = get_config(reload=True)
+    config = await asyncio.to_thread(get_config, reload=False)
     if not config.weibo_uids:
         return TASK_SKIPPED
     logger_instance = logging.getLogger(__name__)
     logger_instance.debug(
-        "微博监控：已重新加载配置文件 (Cookie长度: %s 字符)", len(config.weibo_cookie)
+        "微博监控：已读取配置快照 (Cookie长度: %s 字符)", len(config.weibo_cookie)
     )
     async with WeiboMonitor(config) as monitor:
         return await monitor.run()

@@ -219,7 +219,7 @@ class KuaishouMonitor(BaseMonitor):
 
 
 async def run_kuaishou_monitor() -> TaskResult:
-    async with KuaishouMonitor(get_config(reload=True)) as monitor:
+    async with KuaishouMonitor(await asyncio.to_thread(get_config, reload=False)) as monitor:
         return await monitor.run()
 
 

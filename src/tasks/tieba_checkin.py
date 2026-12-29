@@ -244,7 +244,7 @@ def _run_tieba_sign_sync(cookie: str) -> tuple[bool, str, int, int, int, int]:
 
 async def run_tieba_checkin_once() -> bool:
     """执行一次贴吧签到流程（支持多 Cookie），并接入统一推送。"""
-    app_config = get_config(reload=True)
+    app_config = get_config(reload=False)
     cfg = TiebaCheckinConfig.from_app_config(app_config)
 
     if not cfg.validate():

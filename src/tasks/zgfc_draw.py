@@ -171,7 +171,7 @@ def _run_for_token(token: str, index: int) -> tuple[list[str], list[str]]:
 
 async def run_zgfc_draw_once() -> bool:
     """执行一次中国福彩抽奖任务（多 token）。"""
-    app_cfg = get_config(reload=True)
+    app_cfg = get_config(reload=False)
     cfg = ZgfcConfig.from_app_config(app_cfg)
     if not cfg.validate():
         return TASK_FAILED

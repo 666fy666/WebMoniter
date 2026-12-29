@@ -101,7 +101,7 @@ def _run_fr_sync(cookie: str) -> str:
 
 async def run_fr_checkin_once() -> bool:
     """执行一次帆软社区签到 + 摇摇乐任务。"""
-    app_cfg = get_config(reload=True)
+    app_cfg = get_config(reload=False)
     if not getattr(app_cfg, "fr_enable", False):
         logger.debug("帆软签到未启用，跳过执行")
         return TASK_FAILED

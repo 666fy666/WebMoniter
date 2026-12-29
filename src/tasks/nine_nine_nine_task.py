@@ -213,7 +213,7 @@ def _run_for_token(token: str) -> list[str]:
 
 async def run_nine_nine_nine_task_once() -> bool:
     """执行一次 999 会员中心打卡任务（多 token）。"""
-    app_cfg = get_config(reload=True)
+    app_cfg = get_config(reload=False)
     cfg = NineConfig.from_app_config(app_cfg)
     if not cfg.validate():
         return TASK_FAILED

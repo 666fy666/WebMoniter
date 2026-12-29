@@ -269,8 +269,8 @@ class DouyinMonitor(BaseMonitor):
 
 
 async def run_douyin_monitor() -> TaskResult:
-    config = get_config(reload=True)
-    logging.getLogger(__name__).debug("抖音监控：已重新加载配置文件")
+    config = await asyncio.to_thread(get_config, reload=False)
+    logging.getLogger(__name__).debug("抖音监控：已读取配置快照")
     async with DouyinMonitor(config) as monitor:
         return await monitor.run()
 

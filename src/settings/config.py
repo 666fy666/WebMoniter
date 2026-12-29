@@ -27,14 +27,14 @@ class WeiboConfig(BaseModel):
 
     cookie: str
     uids: list[str]
-    concurrency: int = 3  # 并发数，默认3，建议2-5
+    concurrency: int = Field(default=3, ge=1, le=10)  # 并发数，默认3，建议2-5
 
 
 class HuyaConfig(BaseModel):
     """虎牙配置"""
 
     rooms: list[str]
-    concurrency: int = 7  # 并发数，默认7，建议5-10
+    concurrency: int = Field(default=7, ge=1, le=10)  # 并发数，默认7，建议5-10
 
 
 class BilibiliConfig(BaseModel):
@@ -44,21 +44,21 @@ class BilibiliConfig(BaseModel):
     payload: str = ""
     uids: list[str]
     skip_forward: bool = True
-    concurrency: int = 2
+    concurrency: int = Field(default=2, ge=1, le=10)
 
 
 class DouyinConfig(BaseModel):
     """抖音配置"""
 
     douyin_ids: list[str]
-    concurrency: int = 2
+    concurrency: int = Field(default=2, ge=1, le=10)
 
 
 class DouyuConfig(BaseModel):
     """斗鱼配置"""
 
     rooms: list[str]
-    concurrency: int = 2
+    concurrency: int = Field(default=2, ge=1, le=10)
 
 
 class KuaishouConfig(BaseModel):
@@ -74,7 +74,7 @@ class XhsConfig(BaseModel):
 
     cookie: str = ""
     profile_ids: list[str]
-    concurrency: int = 2
+    concurrency: int = Field(default=2, ge=1, le=10)
 
 
 class AppConfig(BaseModel):
@@ -124,7 +124,7 @@ class AppConfig(BaseModel):
     cookiecloud_recovery_cooldown_seconds: int = Field(default=1800, ge=60, le=86400)
     cookiecloud_sub_unchanged_warning_days: int = Field(default=6, ge=1, le=30)
     weibo_uids: str = ""  # 逗号分隔的UID列表
-    weibo_concurrency: int = 3  # 微博监控并发数，建议2-5（避免触发限流）
+    weibo_concurrency: int = Field(default=3, ge=1, le=10)  # 微博监控并发数，建议2-5（避免触发限流）
     weibo_push_channels: list[str] = Field(
         default_factory=list
     )  # 推送通道名称列表，为空时使用全部通道
@@ -132,7 +132,7 @@ class AppConfig(BaseModel):
     # 虎牙
     huya_enable: bool = True  # 是否启用虎牙监控
     huya_rooms: str = ""  # 逗号分隔的房间号列表
-    huya_concurrency: int = 7  # 虎牙监控并发数，建议5-10（相对宽松）
+    huya_concurrency: int = Field(default=7, ge=1, le=10)  # 虎牙监控并发数，建议5-10（相对宽松）
     huya_push_channels: list[str] = Field(
         default_factory=list
     )  # 推送通道名称列表，为空时使用全部通道
@@ -143,13 +143,13 @@ class AppConfig(BaseModel):
     bilibili_payload: str = ""
     bilibili_uids: str = ""
     bilibili_skip_forward: bool = True
-    bilibili_concurrency: int = 2
+    bilibili_concurrency: int = Field(default=2, ge=1, le=10)
     bilibili_push_channels: list[str] = Field(default_factory=list)
 
     # 抖音
     douyin_enable: bool = True  # 是否启用抖音直播监控
     douyin_douyin_ids: str = ""
-    douyin_concurrency: int = 2
+    douyin_concurrency: int = Field(default=2, ge=1, le=10)
     douyin_push_channels: list[str] = Field(default_factory=list)
 
     # 快手（网页接口仍需在部署环境实测，默认关闭）
@@ -157,20 +157,20 @@ class AppConfig(BaseModel):
     kuaishou_targets: str = ""
     kuaishou_cookie: str = ""
     kuaishou_concurrency: int = Field(default=2, ge=1, le=10)
-    kuaishou_monitor_interval_seconds: int = Field(default=60, ge=10)
+    kuaishou_monitor_interval_seconds: int = Field(default=60, ge=10, le=86400)
     kuaishou_push_channels: list[str] = Field(default_factory=list)
 
     # 斗鱼
     douyu_enable: bool = True  # 是否启用斗鱼直播监控
     douyu_rooms: str = ""
-    douyu_concurrency: int = 2
+    douyu_concurrency: int = Field(default=2, ge=1, le=10)
     douyu_push_channels: list[str] = Field(default_factory=list)
 
     # 小红书
     xhs_enable: bool = True  # 是否启用小红书动态监控
     xhs_cookie: str = ""
     xhs_profile_ids: str = ""
-    xhs_concurrency: int = 2
+    xhs_concurrency: int = Field(default=2, ge=1, le=10)
     xhs_push_channels: list[str] = Field(default_factory=list)
 
     # 每日签到配置（域名自动从 ikuuu.club 发现，无需手动配置 URL）
@@ -411,12 +411,12 @@ class AppConfig(BaseModel):
     ssq_500w_push_channels: list[str] = Field(default_factory=list)
 
     # 监控任务间隔配置
-    huya_monitor_interval_seconds: int = 65  # 虎牙监控间隔（秒），默认65秒
-    weibo_monitor_interval_seconds: int = 300  # 微博监控间隔（秒），默认300秒（5分钟）
-    bilibili_monitor_interval_seconds: int = 60  # 哔哩哔哩监控间隔（秒），默认60秒
-    douyin_monitor_interval_seconds: int = 30  # 抖音监控间隔（秒），默认30秒
-    douyu_monitor_interval_seconds: int = 300  # 斗鱼监控间隔（秒），默认300秒
-    xhs_monitor_interval_seconds: int = 300  # 小红书监控间隔（秒），默认300秒
+    huya_monitor_interval_seconds: int = Field(default=65, ge=1, le=86400)  # 虎牙监控间隔（秒），默认65秒
+    weibo_monitor_interval_seconds: int = Field(default=300, ge=1, le=86400)  # 微博监控间隔（秒），默认300秒（5分钟）
+    bilibili_monitor_interval_seconds: int = Field(default=60, ge=1, le=86400)  # 哔哩哔哩监控间隔（秒），默认60秒
+    douyin_monitor_interval_seconds: int = Field(default=30, ge=1, le=86400)  # 抖音监控间隔（秒），默认30秒
+    douyu_monitor_interval_seconds: int = Field(default=300, ge=1, le=86400)  # 斗鱼监控间隔（秒），默认300秒
+    xhs_monitor_interval_seconds: int = Field(default=300, ge=1, le=86400)  # 小红书监控间隔（秒），默认300秒
 
     # 日志清理任务配置
     log_cleanup_enable: bool = True  # 是否启用日志清理任务
@@ -678,7 +678,7 @@ def load_config_from_yml(yml_path: str = str(CONFIG_YAML_FILE)) -> dict:
 
 # 全局配置缓存，用于热重载时检测变化
 _config_cache: AppConfig | None = None
-_config_file_mtime: float = 0  # 配置文件最后修改时间
+_config_fingerprint: tuple[int, ...] | None = None
 _config_lock = threading.RLock()
 
 
@@ -689,21 +689,12 @@ def config_file_lock():
         yield
 
 
-def _read_config_mtime() -> float:
-    """读取配置文件修改时间；不存在时返回 0。"""
-    config_file_path = CONFIG_YAML_FILE
-    if config_file_path.exists():
-        return config_file_path.stat().st_mtime
-    return 0
-
-
-def _try_return_cached_config(reload: bool, current_mtime: float) -> AppConfig | None:
-    """无锁快速路径：缓存仍有效时直接返回。"""
-    if reload or _config_cache is None:
-        return None
-    if current_mtime <= _config_file_mtime:
-        return _config_cache
-    return None
+def file_fingerprint(path: Path) -> tuple[int, ...]:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return ()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
 def get_config(reload: bool = False) -> AppConfig:
@@ -717,13 +708,7 @@ def get_config(reload: bool = False) -> AppConfig:
     Returns:
         AppConfig实例
     """
-    global _config_cache, _config_file_mtime
-
-    current_mtime = _read_config_mtime()
-    cached = _try_return_cached_config(reload, current_mtime)
-    if cached is not None:
-        return cached
-
+    global _config_cache, _config_fingerprint
     with _config_lock:
         # 青龙面板兼容：当通过 python -m src.ql 运行时，从环境变量加载配置
         if os.environ.get("WEBMONITER_QL_CRON"):
@@ -738,24 +723,20 @@ def get_config(reload: bool = False) -> AppConfig:
             except Exception:  # noqa: BLE001
                 pass
 
-        current_mtime = _read_config_mtime()
-        cached = _try_return_cached_config(reload, current_mtime)
-        if cached is not None:
-            return cached
-
-        if not reload and _config_cache is not None and current_mtime > _config_file_mtime:
-            logger.debug("检测到配置文件已修改，自动重新加载...")
+        fingerprint = file_fingerprint(CONFIG_YAML_FILE)
+        if not reload and _config_cache is not None and fingerprint == _config_fingerprint:
+            return _config_cache
 
         old_weibo_cookie = _config_cache.weibo_cookie if _config_cache is not None else None
 
         if reload:
             logger.debug("开始重新加载配置文件...")
         yml_config = load_config_from_yml()
-        _config_file_mtime = current_mtime
 
         config = AppConfig(**yml_config)
 
         _config_cache = config
+        _config_fingerprint = fingerprint
         new_weibo_cookie = config.weibo_cookie
         if old_weibo_cookie is not None and old_weibo_cookie != new_weibo_cookie:
             logger.info("微博Cookie已更新 (长度: %s 字符)", len(new_weibo_cookie or ""))

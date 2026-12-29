@@ -154,7 +154,7 @@ async def _run_single_account_with_retry(
 
 async def run_rainyun_checkin_once() -> bool:
     """执行一次完整的雨云签到流程（支持多账号，使用 Rainyun-Qiandao 的 Selenium 流程）"""
-    app_config = get_config(reload=True)
+    app_config = get_config(reload=False)
 
     if not app_config.rainyun_enable:
         logger.debug("雨云签到未启用，跳过执行")

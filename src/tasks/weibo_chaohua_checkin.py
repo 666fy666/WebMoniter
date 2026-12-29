@@ -347,7 +347,7 @@ def _run_weibo_chaohua_sign_sync(
 
 async def run_weibo_chaohua_checkin_once() -> bool:
     """执行一次微博超话签到流程（支持多 Cookie），并接入统一推送。"""
-    app_config = get_config(reload=True)
+    app_config = get_config(reload=False)
     cfg = WeiboChaohuaCheckinConfig.from_app_config(app_config)
 
     if not cfg.validate():
@@ -531,7 +531,7 @@ async def _try_recover_chaohua_cookie(current_cookie: str) -> str:
     from src.core.cookiecloud import cookiecloud_ready
     from src.tasks.weibo_cookie_sync import try_recover_weibo_cookie_from_cookiecloud
 
-    config = get_config(reload=True)
+    config = get_config(reload=False)
     if not cookiecloud_ready(config):
         return ""
     previous_cookie = str(config.weibo_cookie or current_cookie or "")
@@ -544,7 +544,7 @@ async def _try_recover_chaohua_cookie(current_cookie: str) -> str:
         return ""
     from src.tasks.weibo_cookie_notify import notify_after_cookiecloud_sync
 
-    refreshed = get_config(reload=True)
+    refreshed = get_config(reload=False)
     await notify_after_cookiecloud_sync(
         refreshed,
         result,

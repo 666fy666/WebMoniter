@@ -757,7 +757,7 @@ async def _run_cookiecloud_refresh(config: AppConfig) -> TaskOutcome | None:
         from src.tasks.weibo_cookie_notify import notify_after_cookiecloud_sync
 
         await notify_after_cookiecloud_sync(
-            get_config(reload=True),
+            get_config(reload=False),
             result,
             source="CookieCloud 每日同步",
             previous_cookie=previous_cookie,
@@ -775,7 +775,7 @@ async def _run_cookiecloud_refresh(config: AppConfig) -> TaskOutcome | None:
 
 async def run_weibo_cookie_refresh_once() -> TaskOutcome:
     """刷新配置中的微博与微博超话 Cookie，并发送一次脱敏汇总。"""
-    config = get_config(reload=True)
+    config = get_config(reload=False)
     cookiecloud_outcome = await _run_cookiecloud_refresh(config)
     if cookiecloud_outcome is not None:
         return cookiecloud_outcome
@@ -859,7 +859,7 @@ async def run_weibo_cookie_refresh_once() -> TaskOutcome:
         from src.tasks.weibo_cookie_notify import notify_weibo_cookie_transition
 
         await notify_weibo_cookie_transition(
-            get_config(reload=True),
+            get_config(reload=False),
             source="每日 Cookie 刷新",
         )
     if stale and sub_unchanged_days is not None:

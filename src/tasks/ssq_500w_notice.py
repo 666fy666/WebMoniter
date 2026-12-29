@@ -106,7 +106,7 @@ def _generate_cold_numbers(
 
 async def run_ssq_500w_notice_once() -> bool:
     """执行一次双色球开奖通知任务。"""
-    app_cfg = get_config(reload=True)
+    app_cfg = get_config(reload=False)
     if not getattr(app_cfg, "ssq_500w_enable", False):
         logger.debug("ssq_500w 任务未启用，跳过执行")
         return TASK_FAILED

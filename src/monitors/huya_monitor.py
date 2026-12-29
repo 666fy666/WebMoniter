@@ -358,11 +358,11 @@ class HuyaMonitor(BaseMonitor):
 
 async def run_huya_monitor() -> TaskResult:
     """运行虎牙监控任务（支持配置热重载）。由调度器与注册表调用。"""
-    config = get_config(reload=True)
+    config = await asyncio.to_thread(get_config, reload=False)
     if not config.huya_rooms:
         return TASK_SKIPPED
     logger_instance = logging.getLogger(__name__)
-    logger_instance.debug("虎牙监控：已重新加载配置文件")
+    logger_instance.debug("虎牙监控：已读取配置快照")
     async with HuyaMonitor(config) as monitor:
         return await monitor.run()
 

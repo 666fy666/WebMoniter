@@ -96,7 +96,7 @@ async def run_enshan_checkin_once() -> bool:
                 return False
             return True
 
-    app_config = get_config(reload=True)
+    app_config = get_config(reload=False)
     cfg = EnshanConfig.from_app_config(app_config)
     if not cfg.validate():
         return TASK_FAILED

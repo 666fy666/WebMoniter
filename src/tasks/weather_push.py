@@ -127,7 +127,7 @@ def _build_message(data: dict[str, Any]) -> str:
 
 async def run_weather_push_once() -> bool:
     """执行一次天气推送任务。"""
-    app_cfg = get_config(reload=True)
+    app_cfg = get_config(reload=False)
     cfg = WeatherConfig.from_app_config(app_cfg)
     if not cfg.validate():
         return TASK_FAILED

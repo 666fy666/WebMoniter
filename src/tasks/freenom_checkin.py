@@ -175,7 +175,7 @@ def _renew_for_account(email: str, password: str) -> dict[str, Any]:
 
 async def run_freenom_checkin_once() -> bool:
     """执行一次 Freenom 续期任务（多账号）。"""
-    app_cfg = get_config(reload=True)
+    app_cfg = get_config(reload=False)
     cfg = FreenomTaskConfig.from_app_config(app_cfg)
     if not cfg.validate():
         return TASK_FAILED

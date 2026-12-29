@@ -157,7 +157,7 @@ async def run_lenovo_checkin_once() -> bool:
                 return False
             return True
 
-    app_config = get_config(reload=True)
+    app_config = get_config(reload=False)
     cfg = LenovoConfig.from_app_config(app_config)
     if not cfg.validate():
         return TASK_FAILED

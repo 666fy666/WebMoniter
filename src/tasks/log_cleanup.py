@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 
 async def cleanup_logs() -> bool:
     """清理旧日志文件任务。从配置读取保留天数。"""
-    config = get_config(reload=True)
+    config = get_config(reload=False)
     log_manager = LogManager(retention_days=config.retention_days)
     log_manager.cleanup_old_logs()
     return TASK_SUCCESS

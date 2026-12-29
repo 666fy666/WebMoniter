@@ -298,7 +298,7 @@ async def _validate_pulled_cookie(config: AppConfig, cookie_string: str) -> str 
 
 async def pull_and_apply_cookiecloud(config: AppConfig | None = None) -> CookieCloudSyncResult:
     """拉取 CookieCloud 微博 Cookie，校验通过后写回 config.yml。"""
-    current = config or get_config(reload=True)
+    current = config or get_config(reload=False)
     if not cookiecloud_ready(current):
         return CookieCloudSyncResult(False, error="CookieCloud 未启用或配置不完整")
 
@@ -362,7 +362,7 @@ async def pull_and_apply_cookiecloud(config: AppConfig | None = None) -> CookieC
                 observation=observation,
             )
 
-    get_config(reload=True)
+    get_config(reload=False)
     logger.info(
         "CookieCloud：微博 Cookie 已同步（SUB %s，写回字段 %d）",
         "已轮换" if observation.rotated else "未变化",
@@ -410,7 +410,7 @@ async def try_recover_weibo_cookie_from_cookiecloud(
 
     冷却期内若远端 payload / update_time / 内容指纹已变化，则立即绕过冷却拉取。
     """
-    current = config or get_config(reload=True)
+    current = config or get_config(reload=False)
     if not cookiecloud_ready(current):
         return CookieCloudSyncResult(False, error="CookieCloud 未启用或配置不完整")
 
@@ -435,8 +435,8 @@ async def try_recover_weibo_cookie_from_cookiecloud(
         if remote_fingerprint:
             mark_recovery_fingerprint(remote_fingerprint)
         logger.info("CookieCloud：检测到微博%s，开始按需拉取最新 Cookie", reason)
-        result = await pull_and_apply_cookiecloud(get_config(reload=True))
-        latest_fingerprint = await _current_remote_fingerprint(get_config(reload=True))
+        result = await pull_and_apply_cookiecloud(get_config(reload=False))
+        latest_fingerprint = await _current_remote_fingerprint(get_config(reload=False))
         if latest_fingerprint:
             mark_recovery_fingerprint(latest_fingerprint)
         return result

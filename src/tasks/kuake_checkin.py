@@ -112,7 +112,7 @@ def _do_sign_for_cookie(cookie: str) -> str:
 
 async def run_kuake_checkin_once() -> bool:
     """执行一次夸克网盘签到任务（多 Cookie）。"""
-    app_cfg = get_config(reload=True)
+    app_cfg = get_config(reload=False)
     cfg = KuakeConfig.from_app_config(app_cfg)
     if not cfg.validate():
         return TASK_FAILED

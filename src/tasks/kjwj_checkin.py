@@ -119,7 +119,7 @@ def _sign_for_account(username: str, password: str) -> str:
 
 async def run_kjwj_checkin_once() -> bool:
     """执行一次科技玩家签到任务（多账号）。"""
-    app_cfg = get_config(reload=True)
+    app_cfg = get_config(reload=False)
     cfg = KjwjConfig.from_app_config(app_cfg)
     if not cfg.validate():
         return TASK_FAILED

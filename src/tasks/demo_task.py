@@ -36,7 +36,7 @@ async def run_demo_task_once() -> bool:
     执行一次 Demo 定时任务。
     若 plugins.demo_task.enable 为 false 或未配置，则直接返回。
     """
-    config = get_config(reload=True)
+    config = get_config(reload=False)
     plug = _get_plugin_config(config)
 
     if not plug.get("enable", False):
