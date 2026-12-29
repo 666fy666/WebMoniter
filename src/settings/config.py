@@ -719,9 +719,10 @@ def config_file_lock():
 def file_fingerprint(path: Path) -> tuple[int, ...]:
     try:
         stat = path.stat()
+        content_hash = hash(path.read_bytes())
     except FileNotFoundError:
         return ()
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, content_hash
 
 
 def use_published_config(enabled: bool) -> None:

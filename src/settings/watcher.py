@@ -46,7 +46,7 @@ class ConfigWatcher:
 
         # 初始化：记录当前配置文件的修改时间和配置内容
         if self.config_path.exists():
-            fingerprint = self._fingerprint()
+            fingerprint = await asyncio.to_thread(self._fingerprint)
             try:
                 self._last_config = await asyncio.to_thread(get_config, False, True)
                 self._last_fingerprint = fingerprint
@@ -88,7 +88,7 @@ class ConfigWatcher:
                     logger.warning("配置文件不存在: %s", self.config_path)
                     continue
 
-                fingerprint = self._fingerprint()
+                fingerprint = await asyncio.to_thread(self._fingerprint)
                 if fingerprint != self._last_fingerprint or self._retry_pending:
                     try:
                         new_config = await asyncio.to_thread(get_config, False, True)

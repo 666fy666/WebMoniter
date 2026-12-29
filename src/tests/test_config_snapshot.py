@@ -42,3 +42,13 @@ def test_watched_config_only_publishes_after_validation(monkeypatch):
     with pytest.raises(ValidationError):
         config.get_config(check_file=True)
     assert config.get_config() is original
+
+
+def test_same_timestamp_same_size_does_not_mask_edits(tmp_path):
+    path = tmp_path / "config.yml"
+    path.write_bytes(b"first")
+    initial = config.file_fingerprint(path)
+    timestamp = path.stat().st_mtime_ns
+    path.write_bytes(b"other")
+    os.utime(path, ns=(timestamp, timestamp))
+    assert config.file_fingerprint(path) != initial
