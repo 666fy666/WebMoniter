@@ -108,3 +108,13 @@ async def test_recovery_updates_only_current_post(monkeypatch, current):
         assert "mid=:mid" in db.execute_update.await_args.args[0]
     else:
         db.execute_update.assert_not_awaited()
+
+
+def test_media_sample_does_not_override_actual_quota_scan(tmp_path):
+    path = tmp_path / "sample"
+    path.write_bytes(b"abc")
+    assert media.directory_bytes(tmp_path) == 3
+    path.write_bytes(b"changed")
+    assert media.sampled_directory_bytes(tmp_path) == 3
+    assert media.directory_bytes(tmp_path) == 7
+    assert media.sampled_directory_bytes(tmp_path) == 7

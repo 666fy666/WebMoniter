@@ -15,7 +15,7 @@ from typing import Any
 import aiosqlite
 
 from src.core.paths import DB_PATH
-from src.observability.metrics import measured_lock
+from src.observability.metrics import measured_lock, sql_times
 from src.storage.mysql_backend import (
     NOTIFY_INSERT,
     SYNC_BATCH_SIZE,
@@ -564,8 +564,12 @@ async def _sqlite_query(
     sql: str,
     params: dict | None = None,
 ) -> list[tuple]:
-    async with conn.execute(sql, params) as cursor:
-        return [tuple(row) for row in await cursor.fetchall()]
+    start = time.perf_counter()
+    try:
+        async with conn.execute(sql, params) as cursor:
+            return [tuple(row) for row in await cursor.fetchall()]
+    finally:
+        sql_times.append((time.perf_counter() - start) * 1000)
 
 
 async def _sqlite_update(
@@ -956,6 +960,13 @@ async def _ensure_hybrid_runtime() -> None:
         await reconfigure_database()
     else:
         _start_maintenance_task()
+
+
+def pool_usage() -> dict | None:
+    pool = _mysql_pool
+    if pool is None:
+        return None
+    return {"size": pool.size, "in_use": pool.size - pool.freesize, "max": pool.maxsize}
 
 
 async def get_database_status() -> dict[str, Any]:

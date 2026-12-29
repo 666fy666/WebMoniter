@@ -135,6 +135,7 @@ test('switching log source during a request refreshes immediately and drops old 
     await page.goto('/logs')
     await firstRequest
     await page.getByLabel('日志来源').selectOption('log_cleanup')
+    await expect(page.getByLabel('日志内容')).toContainText('new task log', { timeout: 2000 })
   } finally {
     release()
   }
@@ -163,4 +164,51 @@ test('overview reports local performance and long logs render a bounded window',
   await expect(page.getByText('test-line-499', { exact: true })).toBeVisible()
   await page.getByLabel('搜索日志').fill('test-line-381')
   await expect(page.locator('.log-line')).toHaveCount(1)
+})
+
+test('overview first paint and layout sample', async ({ page }, testInfo) => {
+  await page.reload()
+  await expect(page.getByText('运行性能', { exact: true })).toBeVisible()
+  const sample = await page.evaluate(async () => {
+    await document.fonts.ready
+    const shifts: number[] = []
+    let largestPaint: number | null = null
+    const paints = new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) largestPaint = entry.startTime
+    })
+    const layouts = new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        if ('hadRecentInput' in entry && !entry.hadRecentInput && 'value' in entry)
+          shifts.push(Number(entry.value))
+      }
+    })
+    paints.observe({ type: 'largest-contentful-paint', buffered: true })
+    layouts.observe({ type: 'layout-shift', buffered: true })
+    await Promise.all(
+      document
+        .getAnimations()
+        .filter((a) => a.effect?.getTiming().iterations !== Infinity)
+        .map((a) => a.finished.catch(() => {})),
+    )
+    await new Promise<void>((done) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => done())),
+    )
+    for (const entry of paints.takeRecords()) largestPaint = entry.startTime
+    paints.disconnect()
+    layouts.disconnect()
+    return {
+      firstContentfulPaintMs:
+        performance.getEntriesByName('first-contentful-paint')[0]?.startTime ?? null,
+      largestContentfulPaintMs: largestPaint,
+      initialLayoutShiftSum: shifts.reduce((total, value) => total + value, 0),
+      sessionRequests: performance
+        .getEntriesByType('resource')
+        .filter((e) => new URL(e.name).pathname === '/api/v1/session').length,
+    }
+  })
+  expect(sample.sessionRequests).toBe(1)
+  await testInfo.attach('overview-lab-sample', {
+    contentType: 'application/json',
+    body: JSON.stringify(sample),
+  })
 })

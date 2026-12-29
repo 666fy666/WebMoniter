@@ -27,6 +27,7 @@ from src.core.weibo_cookie_state import (
     sub_unchanged_for_days,
 )
 from src.core.weibo_http import WEIBO_DESKTOP_USER_AGENT, WEIBO_SPA_CONFIG_URL
+from src.jobs.sync_work import run_sync_guarded
 from src.settings.config import AppConfig, get_config
 from src.settings.config_writer import (
     ConfigUpdateResult,
@@ -289,7 +290,7 @@ async def _validate_pulled_cookie(config: AppConfig, cookie_string: str) -> str 
         validate_weibo=True,
         validate_chaohua=_chaohua_configured(config) and has_xsrf,
     )
-    return await asyncio.to_thread(
+    return await run_sync_guarded(
         _validate_cookie_sync,
         cookie_string,
         requirements,
@@ -306,7 +307,7 @@ async def pull_and_apply_cookiecloud(
         return CookieCloudSyncResult(False, error="CookieCloud 未启用或配置不完整")
 
     try:
-        cookie_string = await asyncio.to_thread(
+        cookie_string = await run_sync_guarded(
             fetch_weibo_cookie_from_cookiecloud,
             current.cookiecloud_url,
             current.cookiecloud_uuid,
@@ -323,7 +324,7 @@ async def pull_and_apply_cookiecloud(
 
     if "SUB" in cookie_names(cookie_string) and "XSRF-TOKEN" not in cookie_names(cookie_string):
         logger.info("CookieCloud：候选 Cookie 缺少 XSRF-TOKEN，尝试通过微博接口补齐")
-        cookie_string = await asyncio.to_thread(hydrate_missing_weibo_cookies, cookie_string)
+        cookie_string = await run_sync_guarded(hydrate_missing_weibo_cookies, cookie_string)
 
     validation_error = await _validate_pulled_cookie(current, cookie_string)
     if validation_error:
@@ -405,7 +406,7 @@ async def try_recover_weibo_cookie_from_cookiecloud(
     async with _RECOVERY_LOCK:
         remaining = recovery_cooldown_remaining(_cooldown_seconds(current))
         try:
-            raw = await asyncio.to_thread(
+            raw = await run_sync_guarded(
                 fetch_cookiecloud_raw, current.cookiecloud_url, current.cookiecloud_uuid
             )
             remote_fingerprint = cookiecloud_remote_fingerprint(raw)

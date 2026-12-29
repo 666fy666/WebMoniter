@@ -10,7 +10,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import random
 import time
@@ -20,6 +19,7 @@ from datetime import datetime
 import requests
 
 from src.jobs.registry import register_task
+from src.jobs.sync_work import run_sync_guarded
 from src.jobs.task_outcome import TASK_FAILED, TASK_SUCCESS
 from src.push_channel.manager import UnifiedPushManager, build_push_manager
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours, parse_checkin_time
@@ -222,7 +222,7 @@ async def run_nine_nine_nine_task_once() -> bool:
     any_success = False
     for idx, token in enumerate(cfg.tokens, start=1):
         logger.info("999 会员中心：开始处理第 %d 个账号", idx)
-        lines = await asyncio.to_thread(_run_for_token, token)
+        lines = await run_sync_guarded(_run_for_token, token)
         all_lines.extend(lines)
         all_lines.append("")
         if lines and not any("账号处理异常" in line for line in lines):

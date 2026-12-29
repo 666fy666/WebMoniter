@@ -41,7 +41,7 @@ notepad .\config.yml
 
 ## 首次登录
 
-在部署机器打开 <http://127.0.0.1:8866>。首次创建管理员时默认使用 `admin` / `123`。请先限制访问来源，登录后立即到「账户」修改密码，再[运行第一个监控](getting-started/first-monitor.md)。
+在部署机器打开 <http://127.0.0.1:8866>。首次创建管理员时默认用户名为 `admin`。未指定初始密码时，请从部署主机的 `data/initial_password.txt` 读取随机密码，改密后文件会自动删除。请先限制访问来源，登录后立即到「账户」修改密码，再[运行第一个监控](getting-started/first-monitor.md)。
 
 首次启动前也可用 `WEBMONITER_ADMIN_USERNAME` 和 `WEBMONITER_ADMIN_PASSWORD` 设置初始凭据。已有账户沿用原密码。无法访问时见[登录排障](faq.md#login)。
 

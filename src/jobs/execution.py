@@ -131,6 +131,8 @@ class ExecutionService:
         async with self.lock:
             if self.db is not None:
                 return
+            if any(not task.done() for task in self.queue.jobs):
+                raise RuntimeError("上次执行仍在结束，暂不能重启执行服务")
             self.path.parent.mkdir(parents=True, exist_ok=True)
             db = await aiosqlite.connect(self.path)
             try:
@@ -151,7 +153,9 @@ class ExecutionService:
                         )
                 # 反向扫描升序索引同时满足 created_at DESC、rowid DESC。
                 await db.execute("DROP INDEX IF EXISTS runs_created")
-                await db.execute("CREATE INDEX IF NOT EXISTS runs_chronological ON runs(created_at)")
+                await db.execute(
+                    "CREATE INDEX IF NOT EXISTS runs_chronological ON runs(created_at)"
+                )
                 await db.execute(
                     "CREATE INDEX IF NOT EXISTS runs_job ON runs(job_id, created_at DESC)"
                 )
@@ -167,6 +171,7 @@ class ExecutionService:
                 await db.close()
                 raise
             self.db = db
+            self.active.clear()
             self.accepting = True
             self.queue = RunQueue(self.concurrency, self.queue.capacity)
 
@@ -175,8 +180,10 @@ class ExecutionService:
             if not self.accepting or self.db is None:
                 raise QueueFullError("执行服务尚未就绪或正在关闭")
             if job_id in self.active:
+                metrics.job_event(job_id, "duplicate")
                 return {"run_id": self.active[job_id], "duplicate": True}
             if self.queue.full():
+                metrics.job_event(job_id, "rejected")
                 raise QueueFullError("任务队列已满，请稍后重试")
             run_id = uuid.uuid4().hex
             await self.db.execute(
@@ -185,14 +192,21 @@ class ExecutionService:
             )
             await self.db.commit()
             self.revision = run_id
+            logger.debug("任务入队 job=%s run_id=%s source=%s", job_id, run_id, source)
             self.active[job_id] = run_id
             self.queue.pending[run_id] = resource_for(job_id)
             task = asyncio.create_task(
                 self._worker(run_id, job_id, func, time.monotonic()), name=f"job-{job_id}"
             )
             self.queue.jobs.add(task)
-            task.add_done_callback(self.queue.jobs.discard)
+            task.add_done_callback(self._worker_finished)
+            metrics.job_event(job_id, "submitted")
             return {"run_id": run_id, "duplicate": False}
+
+    def _worker_finished(self, task: asyncio.Task) -> None:
+        self.queue.jobs.discard(task)
+        if not task.cancelled() and (exc := task.exception()) is not None:
+            logger.error("任务状态写入失败 job=%s error=%s", task.get_name(), type(exc).__name__)
 
     async def _update(
         self, run_id: str, status: str, message: str = "", result: TaskResult | None = None
@@ -244,13 +258,19 @@ class ExecutionService:
                     metrics.platforms[job_id] += result.succeeded
                     metrics.platforms[job_id + "_total"] += result.total
                 await self._update(run_id, result.status, result.message, result)
+                metrics.job_event(job_id, result.status)
         except asyncio.CancelledError:
+            metrics.job_event(job_id, "interrupted")
             await self._update(run_id, "interrupted", "服务关闭，执行已中断")
             raise
         except TimeoutError:
+            metrics.job_event(job_id, "queue_timeout" if queued else "timeout")
             await self._update(run_id, "timeout", "排队超时" if queued else "任务执行超时")
         except Exception as exc:
-            logger.error("任务执行失败 job=%s error=%s", job_id, type(exc).__name__)
+            metrics.job_event(job_id, "failed")
+            logger.error(
+                "任务执行失败 job=%s run_id=%s error=%s", job_id, run_id, type(exc).__name__
+            )
             await self._update(run_id, "failed", "执行失败，请检查任务配置和日志")
         finally:
             if not queued:
@@ -288,20 +308,27 @@ class ExecutionService:
             jobs = list(self.queue.jobs)
         for worker in jobs:
             worker.cancel()
-        await asyncio.gather(*jobs, return_exceptions=True)
-        async with self.lock:
-            if self.db is not None:
-                await self.db.execute(
-                    "UPDATE runs SET status='interrupted',finished_at=? "
-                    "WHERE status IN ('queued','running')",
-                    (time.time(),),
-                )
-                await self.db.commit()
-                await self.db.close()
-                self.db = None
-            self.active.clear()
-            self.queue.pending.clear()
-            self.queue.jobs.clear()
+        try:
+            if jobs:
+                # 外部关闭期限到达时仍须关闭数据库，不再取消底层工作线程。
+                await asyncio.wait(jobs)
+        finally:
+            async with self.lock:
+                if self.db is not None:
+                    db, self.db = self.db, None
+                    try:
+                        await db.execute(
+                            "UPDATE runs SET status='interrupted',finished_at=? "
+                            "WHERE status IN ('queued','running')",
+                            (time.time(),),
+                        )
+                        await db.commit()
+                    finally:
+                        await db.close()
+                if all(job.done() for job in jobs):
+                    self.active.clear()
+                    self.queue.pending.clear()
+                    self.queue.jobs.clear()
 
 
 _service: ExecutionService | None = None
@@ -317,7 +344,7 @@ def get_execution_service() -> ExecutionService:
 def scheduled_runner(job_id: str, func: RunFunction) -> RunFunction:
     async def submit():
         service = get_execution_service()
-        await service.start()
+        metrics.job_event(job_id, "triggered")
         try:
             await service.submit(job_id, func, "scheduled")
         except QueueFullError:

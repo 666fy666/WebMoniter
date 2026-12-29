@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 import warnings
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -12,6 +13,8 @@ from itertools import groupby
 from typing import Any
 
 import aiomysql
+
+from src.observability.metrics import pool_waits, sql_times
 
 SYNC_BATCH_SIZE = 500
 
@@ -328,8 +331,16 @@ async def _rollback_if_open(conn) -> None:
 
 
 @asynccontextmanager
-async def _read_connection(pool):
+async def _acquire(pool):
+    start = time.perf_counter()
     async with pool.acquire() as conn:
+        pool_waits.append((time.perf_counter() - start) * 1000)
+        yield conn
+
+
+@asynccontextmanager
+async def _read_connection(pool):
+    async with _acquire(pool) as conn:
         try:
             yield conn
         finally:
@@ -337,7 +348,7 @@ async def _read_connection(pool):
 
 
 async def initialize_mysql_schema(pool: aiomysql.Pool) -> None:
-    async with pool.acquire() as conn:
+    async with _acquire(pool) as conn:
         try:
             async with conn.cursor() as cursor:
                 for spec in TABLE_SPECS.values():
@@ -384,8 +395,12 @@ async def mysql_query(pool: aiomysql.Pool, sql: str, params: dict | None = None)
     converted_sql = convert_mysql_sql(sql)
     async with _read_connection(pool) as conn:
         async with conn.cursor() as cursor:
-            await cursor.execute(converted_sql, select_mysql_params(converted_sql, params))
-            return list(await cursor.fetchall())
+            start = time.perf_counter()
+            try:
+                await cursor.execute(converted_sql, select_mysql_params(converted_sql, params))
+                return list(await cursor.fetchall())
+            finally:
+                sql_times.append((time.perf_counter() - start) * 1000)
 
 
 NOTIFY_INSERT = """INSERT INTO notification_outbox
@@ -397,7 +412,7 @@ async def mysql_update(
     pool: aiomysql.Pool, sql: str, params: dict | None = None, notifications: tuple = ()
 ) -> None:
     converted_sql = convert_mysql_sql(sql)
-    async with pool.acquire() as conn:
+    async with _acquire(pool) as conn:
         try:
             async with conn.cursor() as cursor:
                 await cursor.execute(converted_sql, select_mysql_params(converted_sql, params))
@@ -465,7 +480,7 @@ async def replace_mysql_tables(
     pool: aiomysql.Pool,
     tables: dict[str, list[dict[str, Any]]],
 ) -> None:
-    async with pool.acquire() as conn:
+    async with _acquire(pool) as conn:
         try:
             async with conn.cursor() as cursor:
                 for spec in TABLE_SPECS.values():
@@ -484,7 +499,7 @@ async def replay_mysql_events(
 ) -> int:
     """分批读取、按原顺序回放；所有批次在同一事务中提交，返回已提交的末尾 ID。"""
     last_id = 0
-    async with pool.acquire() as conn:
+    async with _acquire(pool) as conn:
         try:
             async with conn.cursor() as cursor:
                 async for events in batches:

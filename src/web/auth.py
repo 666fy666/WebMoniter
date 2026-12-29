@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import secrets
 import tempfile
 import time
 from pathlib import Path
@@ -15,7 +16,6 @@ from src.core.paths import AUTH_FILE, WEB_SESSION_FILE
 
 logger = logging.getLogger(__name__)
 DEFAULT_USERNAME = "admin"
-DEFAULT_PASSWORD = "123"
 WEB_SESSION_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
 WEB_SESSION_RENEW_WITHIN_SECONDS = 24 * 60 * 60
 _password_hasher = PasswordHasher(time_cost=2, memory_cost=19456, parallelism=1)
@@ -36,8 +36,26 @@ def hash_password(password: str) -> str:
     return _password_hasher.hash(password)
 
 
+def _initial_password() -> str:
+    password = os.environ.get("WEBMONITER_ADMIN_PASSWORD")
+    if password:
+        return password
+    # 只在首装生成，文件独占创建，不覆盖现有文件或向日志写入凭据。
+    path = AUTH_FILE.with_name("initial_password.txt")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    password = secrets.token_urlsafe(24)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError as exc:
+        raise RuntimeError("已有初始密码文件，请检查 auth.json 或显式设置初始密码") from exc
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        stream.write(password + "\n")
+    logger.warning("首次启动，请读取 data/initial_password.txt 并登录改密")
+    return password
+
+
 def load_auth() -> dict:
-    """加载有效凭据；首次使用默认值或环境覆盖，损坏时拒绝启动。"""
+    """加载有效凭据；首次生成独立密码或使用环境覆盖，损坏时拒绝启动。"""
     if AUTH_FILE.exists():
         try:
             with open(AUTH_FILE, encoding="utf-8") as f:
@@ -54,12 +72,12 @@ def load_auth() -> dict:
         except Exception as e:
             logger.error("加载认证文件失败: %s", e)
         raise RuntimeError("认证文件不可用，请从备份恢复")
-    password = os.environ.get("WEBMONITER_ADMIN_PASSWORD") or DEFAULT_PASSWORD
-    if len(password) > 1024:
-        raise RuntimeError("管理员密码不能超过 1024 个字符")
     username = os.environ.get("WEBMONITER_ADMIN_USERNAME", DEFAULT_USERNAME)
     if not 1 <= len(username) <= 128:
         raise RuntimeError("管理员用户名须为 1–128 个字符")
+    password = _initial_password()
+    if len(password) > 1024:
+        raise RuntimeError("管理员密码不能超过 1024 个字符")
     credentials = {
         "username": username,
         "password_hash": hash_password(password),
@@ -67,6 +85,17 @@ def load_auth() -> dict:
     if not save_auth(credentials):
         raise RuntimeError("无法初始化管理员凭据")
     return credentials
+
+
+def change_password(credentials: dict, session_id: str) -> bool:
+    if not save_auth(credentials):
+        return False
+    replace_sessions_with(session_id)
+    try:
+        AUTH_FILE.with_name("initial_password.txt").unlink(missing_ok=True)
+    except OSError:
+        logger.warning("初始密码已失效，请手动清理初始密码文件")
+    return True
 
 
 def save_auth(auth_data: dict) -> bool:

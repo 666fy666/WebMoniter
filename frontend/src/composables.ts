@@ -8,31 +8,44 @@ export function usePolling(load: (signal: AbortSignal) => Promise<void>, interva
   let controller: AbortController | undefined
   let failures = 0
   let disposed = false
-  async function refresh() {
-    if (disposed || loading.value || document.hidden) return
+  async function run(replace: boolean) {
+    if (disposed || document.hidden || (loading.value && !replace)) return
     clearTimeout(timer)
-    controller = new AbortController()
+    if (replace) {
+      controller?.abort()
+      failures = 0
+      error.value = ''
+    }
+    const request = new AbortController()
+    controller = request
     loading.value = true
     try {
-      await load(controller.signal)
-      error.value = ''
-      failures = 0
+      await load(request.signal)
+      if (!request.signal.aborted) {
+        error.value = ''
+        failures = 0
+      }
     } catch (e) {
-      if (!controller.signal.aborted) {
+      if (!request.signal.aborted) {
         error.value = e instanceof Error ? e.message : '加载失败'
         failures++
       }
     } finally {
-      loading.value = false
-      if (!disposed && !document.hidden)
-        timer = setTimeout(refresh, Math.min(interval * 2 ** failures, 60000))
+      if (controller === request) {
+        controller = undefined
+        loading.value = false
+        if (!disposed && !document.hidden)
+          timer = setTimeout(refresh, Math.min(interval * 2 ** failures, 60000))
+      }
     }
   }
+  const refresh = () => run(false)
+  const replaceRequest = () => run(true)
   function visibility() {
     if (document.hidden) {
       clearTimeout(timer)
       controller?.abort()
-    } else void refresh()
+    } else void replaceRequest()
   }
   onMounted(() => {
     void refresh()
@@ -44,5 +57,5 @@ export function usePolling(load: (signal: AbortSignal) => Promise<void>, interva
     controller?.abort()
     document.removeEventListener('visibilitychange', visibility)
   })
-  return { error, loading, refresh }
+  return { error, loading, refresh, replaceRequest }
 }

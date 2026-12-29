@@ -2,7 +2,7 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import { createRouter, createWebHistory } from 'vue-router'
 import App from './App.vue'
-import { useSession } from './stores'
+import { useSession, useUI } from './stores'
 import './style.css'
 
 const router = createRouter({
@@ -32,7 +32,7 @@ const session = useSession()
 router.beforeEach(async (to) => {
   if (!session.authenticated) {
     try {
-      await session.refresh()
+      await session.ensureSession()
     } catch {
       if (!to.meta.public) return '/login'
     }
@@ -44,7 +44,15 @@ router.afterEach((to) => {
   document.title = `${to.meta.title} · WebMoniter`
 })
 window.addEventListener('session-expired', () => {
-  session.authenticated = false
+  session.invalidate()
   void router.replace('/login')
 })
+const ui = useUI()
+router.onError(() => {
+  ui.notify('页面加载失败，请刷新后重试')
+})
+app.config.errorHandler = (error, _instance, info) => {
+  console.error('Vue', info, error instanceof Error ? error.name : 'Error')
+  ui.notify('页面出现异常，请刷新后重试')
+}
 app.use(router).mount('#app')

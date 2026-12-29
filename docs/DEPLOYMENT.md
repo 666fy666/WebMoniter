@@ -43,7 +43,7 @@ sudo chmod 700 data logs
 
 默认镜像 `fengyu666/webmoniter:full` 包含浏览器、驱动、Xvfb 和模型。只运行 HTTP 任务时，可在 `.env` 设置 `WEBMONITER_IMAGE=fengyu666/webmoniter:latest` 使用精简版。
 
-默认端口 `0.0.0.0:8866` 监听所有接口。仅供本机或反代访问时，启动前将 `ports` 改为 `127.0.0.1:8866:8866`。有 Docker Compose 时执行以下命令。
+默认仅在 `127.0.0.1:8866` 发布服务。升级前若需继续通过内网地址直连，请在 `.env` 设置 `WEBMONITER_BIND_IP` 为指定的宿主机内网地址，限制防火墙来源。容器内部仍监听全部接口。有 Docker Compose 时执行以下命令。
 
 ```bash
 docker compose up -d --pull always --wait --wait-timeout 180
@@ -54,7 +54,7 @@ Ubuntu 22.04、24.04、26.04 缺少 Docker 时，可改用 `bash install.sh dock
 
 ## HTTPS
 
-使用宿主机反代时，先把应用端口绑定到 `127.0.0.1`。将域名解析到服务器，允许 80 和 443 端口。在 `/etc/caddy/Caddyfile` 中用自己的域名替换示例。
+使用宿主机反代时保持默认端口绑定。将域名解析到服务器，允许 80 和 443 端口。在 `/etc/caddy/Caddyfile` 中用自己的域名替换示例。
 
 ```caddyfile
 monitor.example.com {
@@ -172,6 +172,10 @@ docker build --target full -f docker/Dockerfile -t webmoniter:local-full .
 
 <a id="container-checks"></a>
 
+## 本机 API 回归
+
+在已安装开发依赖的仓库根目录执行 `python -m scripts.api_benchmark`。脚本在临时目录中创建独立配置、200 条无头像微博记录和随机凭据，调度器暂停。三个本机客户端预热后，每条路由分别请求 334 次，共 1002 个样本，任何非成功响应都会导致命令失败。输出含 P50/P95/P99、混合 QPS、服务进程 CPU 和采样峰值 RSS。可用 `--rounds 15` 快速检查。冷缓存和混合头像命中率另用 `python -m scripts.performance_regression` 测试。
+
 ## 容器验证
 
 在安装了 Docker 和 Python 3.11 的机器上执行。基准脚本使用临时容器、随机密码和模拟数据。短测用 `60` 秒，24 小时长测改为 `86400`。
@@ -182,3 +186,13 @@ python scripts/image_report.py 旧镜像 新镜像 --output /tmp/webmoniter-size
 ```
 
 第二条命令中的两个镜像名需替换为实际标签。
+
+## 性能调优和回滚
+
+使用一个应用进程和一个调度器。容器默认时区为 Asia/Shanghai，源码启动时使用宿主机本地时区。任务触发器和当日执行标记应使用相同业务时区。调度触发错过 1 秒的默认行为保持不变，先观察 `/api/v1/metrics` 的 misfire 与排队数据。已开始并以中断或超时结束的业务定时任务会跳过重启首轮，核实外部执行结果后可手动触发，下次计划时间仍正常执行。
+
+- `WEBMONITER_AVATAR_CACHE=0` 可关闭微博列表头像缓存。默认最多 2048 个目录，存在和缺失分别缓存 300 和 30 秒。单条记录实时查询。目录配额仍以实际扫描为准。
+- `WEBMONITER_PRIVATE_MEDIA=1` 限制本地微博媒体仅登录用户访问，返回 private, no-store。默认值 0 保留公开链接兼容性。切换前确认外部通知图片引用，并处理此前缓存的公开图片。
+- Docker 通过 `.env` 设置开关后执行 `docker compose up -d --wait`。源码启动时通过进程环境设置并重启。首次启动请保护数据目录，读取随机密码后立即改密。已有弱密码不会自动轮换。
+- 升级前保存当前镜像摘要、配置及一致性数据库备份。先在隔离数据上验证。回滚时将 `WEBMONITER_IMAGE` 指向已验证的旧镜像摘要，保留强密码与本机绑定，确认旧 Compose 文件仍限制端口，再重新启动单实例。不要用旧备份覆盖升级后的业务写入。
+- 观察 5xx、延迟分位、线程排队、任务事件和容器内存。分路由基准按固定数据量、相同并发和相同资源重复三轮，长测使用 86400 秒。容器脚本每分钟采样 cgroup 内存，占用含文件缓存，不等同进程 RSS。

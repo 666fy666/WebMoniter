@@ -1,9 +1,13 @@
 """Static file handlers with HTTP cache headers."""
 
+import asyncio
 from urllib.parse import parse_qs
 
+from starlette.responses import JSONResponse
 from starlette.staticfiles import StaticFiles
 from starlette.types import Receive, Scope, Send
+
+from src.web.auth import check_login
 
 STATIC_ASSET_VERSION = "5"
 
@@ -14,6 +18,7 @@ class CachedStaticFiles(StaticFiles):
     def __init__(
         self,
         *args,
+        private: bool = False,
         cache_max_age: int = 31536000,
         cache_immutable: bool = True,
         short_cache_paths: tuple[str, ...] = (),
@@ -21,6 +26,7 @@ class CachedStaticFiles(StaticFiles):
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
+        self.private = private
         self.cache_max_age = cache_max_age
         self.cache_immutable = cache_immutable
         self.short_cache_paths = short_cache_paths
@@ -42,7 +48,16 @@ class CachedStaticFiles(StaticFiles):
             await super().__call__(scope, receive, send)
             return
 
-        cache_control = self._cache_control_for_scope(scope)
+        if self.private and not await asyncio.to_thread(
+            check_login, scope.get("session", {}).get("session_id")
+        ):
+            await JSONResponse(
+                {"error": "请先登录"}, status_code=401, headers={"Cache-Control": "no-store"}
+            )(scope, receive, send)
+            return
+        cache_control = (
+            "private, no-store" if self.private else self._cache_control_for_scope(scope)
+        )
 
         async def send_wrapper(message: dict) -> None:
             if message["type"] == "http.response.start" and message["status"] < 400:

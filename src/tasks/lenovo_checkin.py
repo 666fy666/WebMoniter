@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import logging
 import random
@@ -10,6 +9,7 @@ import random
 import requests
 
 from src.jobs.registry import register_task
+from src.jobs.sync_work import run_sync_guarded
 from src.jobs.task_outcome import TASK_FAILED, TASK_SUCCESS
 from src.push_channel.manager import UnifiedPushManager, build_push_manager
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours, parse_checkin_time
@@ -180,7 +180,7 @@ async def run_lenovo_checkin_once() -> bool:
         )
         for idx, token in enumerate(effective):
             try:
-                ok, msg = await asyncio.to_thread(_run_lenovo_sync, token)
+                ok, msg = await run_sync_guarded(_run_lenovo_sync, token)
             except Exception as e:
                 logger.error("联想乐豆签到：第 %d 个账号异常: %s", idx + 1, e)
                 ok, msg = False, str(e)

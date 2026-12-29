@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import datetime
 import json
@@ -19,6 +18,7 @@ import time
 import requests
 
 from src.jobs.registry import register_task
+from src.jobs.sync_work import run_sync_guarded
 from src.jobs.task_outcome import TASK_FAILED, TASK_SUCCESS
 from src.push_channel.manager import UnifiedPushManager, build_push_manager
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours, parse_checkin_time
@@ -348,7 +348,7 @@ async def run_xiaomao_checkin_once() -> bool:
         )
         for idx, token_line in enumerate(effective):
             try:
-                ok, msg = await asyncio.to_thread(
+                ok, msg = await run_sync_guarded(
                     _run_xiaomao_sync,
                     token_line,
                     mt_version,

@@ -11,10 +11,25 @@ function stored(key: string, fallback: string) {
 }
 export const useSession = defineStore('session', () => {
   const authenticated = ref(false)
-  async function refresh() {
-    authenticated.value = (await api<Session>('/session')).authenticated
+  let initialized = false
+  let pending: Promise<void> | undefined
+  function invalidate() {
+    initialized = false
+    authenticated.value = false
   }
-  return { authenticated, refresh }
+  async function ensureSession() {
+    if (initialized) return
+    pending ??= api<Session>('/session')
+      .then((data) => {
+        authenticated.value = data.authenticated
+        initialized = true
+      })
+      .finally(() => {
+        pending = undefined
+      })
+    await pending
+  }
+  return { authenticated, ensureSession, invalidate }
 })
 export const useUI = defineStore('ui', () => {
   const theme = ref(stored('wm-theme', 'system'))

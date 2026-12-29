@@ -10,13 +10,13 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from dataclasses import dataclass
 
 import requests
 
 from src.jobs.registry import register_task
+from src.jobs.sync_work import run_sync_guarded
 from src.jobs.task_outcome import TASK_FAILED, TASK_SUCCESS
 from src.push_channel.manager import UnifiedPushManager, build_push_manager
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours, parse_checkin_time
@@ -121,7 +121,7 @@ async def run_kuake_checkin_once() -> bool:
     any_success = False
     for idx, cookie in enumerate(cfg.cookies, start=1):
         logger.info("夸克签到：开始处理第 %d 个 Cookie", idx)
-        msg = await asyncio.to_thread(_do_sign_for_cookie, cookie)
+        msg = await run_sync_guarded(_do_sign_for_cookie, cookie)
         lines.append(msg)
         if not msg.startswith("❌"):
             any_success = True

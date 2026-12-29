@@ -275,7 +275,9 @@ async def test_main_warmup_runs_after_initialization_and_stops_before_database_c
     async def close_database():
         events.append("database_closed")
 
-    async def stop_web(*args):
+    async def stop_web(server, task):
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
         events.append("web_stopped")
 
     async def warm():
@@ -336,9 +338,13 @@ async def test_main_warmup_runs_after_initialization_and_stops_before_database_c
     monkeypatch.setattr(
         lifecycle,
         "build_uvicorn_server",
-        lambda _: SimpleNamespace(config=SimpleNamespace(host="127.0.0.1", port=0)),
+        lambda _: SimpleNamespace(started=True, config=SimpleNamespace(host="127.0.0.1", port=0)),
     )
-    monkeypatch.setattr(lifecycle, "start_uvicorn_background", lambda *args: None)
+    monkeypatch.setattr(
+        lifecycle,
+        "start_uvicorn_background",
+        lambda *args: asyncio.create_task(asyncio.Event().wait()),
+    )
     for name in ("setup_logging", "setup_main_file_logging", "attach_uvicorn_noise_filter"):
         monkeypatch.setattr(lifecycle, name, lambda **kwargs: None)
 
@@ -379,3 +385,70 @@ async def test_startup_filters_disabled_jobs_before_submission(monkeypatch):
         scheduler, AppConfig(weibo_enable=False, rainyun_enable=False)
     )
     service.submit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_web_failure_stops_scheduler():
+    from main import _supervise
+
+    stopped = asyncio.Event()
+
+    async def schedule():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    async def fail():
+        await asyncio.sleep(0)
+        raise RuntimeError("bind failed")
+
+    with pytest.raises(RuntimeError, match="bind failed"):
+        await _supervise(SimpleNamespace(run_forever=schedule), asyncio.create_task(fail()))
+    assert stopped.is_set()
+
+
+@pytest.mark.asyncio
+async def test_startup_does_not_repeat_uncertain_side_effects(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from src.jobs import lifecycle
+
+    service = AsyncMock()
+    service.list_runs.return_value = [
+        {"job_id": "draw", "status": "interrupted", "started_at": 1},
+        {"job_id": "checkin", "status": "timeout", "started_at": 1},
+        {"job_id": "queued", "status": "timeout", "started_at": None},
+    ]
+    jobs = [
+        JobDescriptor(s, AsyncMock(), "cron", lambda cfg: {}) for s in ("draw", "checkin", "queued")
+    ]
+    monkeypatch.setattr(lifecycle, "get_execution_service", lambda: service)
+    monkeypatch.setattr(lifecycle, "discover_and_import", lambda: None)
+    monkeypatch.setattr(lifecycle, "MONITOR_JOBS", [])
+    monkeypatch.setattr(lifecycle, "TASK_JOBS", jobs)
+    await lifecycle.register_and_prime_jobs(MagicMock(shutdown_requested=False), AppConfig())
+    service.submit.assert_awaited_once_with("queued", jobs[-1].run_func, "startup")
+
+
+@pytest.mark.asyncio
+async def test_scheduler_options_timezone_and_misfire(monkeypatch):
+    from apscheduler.events import EVENT_JOB_MISSED, JobExecutionEvent
+
+    from src.observability import metrics
+
+    events = []
+    monkeypatch.setattr(metrics, "job_event", lambda job, event: events.append((job, event)))
+    scheduler = TaskScheduler(AppConfig())
+    scheduler.add_cron_job(AsyncMock(), job_id="one", hour="4")
+    scheduler.scheduler.start(paused=True)
+    try:
+        job = scheduler.scheduler.get_job("one")
+        assert job.trigger.timezone == scheduler.scheduler.timezone
+        assert (job.coalesce, job.max_instances, job.misfire_grace_time) == (True, 1, 1)
+        scheduler.scheduler._dispatch_event(
+            JobExecutionEvent(EVENT_JOB_MISSED, job.id, "default", job.next_run_time)
+        )
+        assert events == [("one", "misfire")]
+    finally:
+        scheduler.shutdown()

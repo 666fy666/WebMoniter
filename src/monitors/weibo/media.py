@@ -11,6 +11,7 @@ from aiohttp import ClientTimeout
 from PIL import Image, ImageOps
 
 from src.core.paths import DATA_DIR
+from src.services.avatars import invalidate_avatar, user_directory
 from src.services.media import check_pixels, media_io
 
 from .models import (
@@ -27,8 +28,7 @@ POST_IMAGE_HEADERS = {
 class WeiboMedia:
     def _sanitize_username(self, username: str) -> str:
         """将用户名转换为适合作为文件夹名的安全字符串"""
-        # 替换 Windows 与常见文件系统中的非法字符
-        return re.sub(r'[\\/:*?"<>|]', "_", username).strip(" .") or "unknown_user"
+        return user_directory(username)
 
     def _get_weibo_data_dir(self) -> Path:
         """获取用于存放微博相关数据的根目录（data/weibo）"""
@@ -244,7 +244,10 @@ class WeiboMedia:
             self.logger.debug("微博图片已存在，跳过下载: %s", save_path)
             return True
 
-        return await self._download_post_image([url], save_path)
+        saved = await self._download_post_image([url], save_path)
+        if saved:
+            invalidate_avatar(save_path.parent)
+        return saved
 
     async def _download_post_image(self, candidates: list[str], save_path: Path) -> bool:
         """按候选 URL 下载一张最新微博图片，成功落盘后返回 True。"""

@@ -307,8 +307,11 @@ test('switching platform during an in-flight request loads the new platform imme
   await page.goto('/data')
   await expect(page.getByRole('heading', { name: '正在读取动态…' })).toBeVisible()
   await page.getByRole('button', { name: '虎牙', exact: true }).click()
-  release()
-  await expect(page.getByRole('heading', { name: '新平台数据' })).toBeVisible()
+  try {
+    await expect(page.getByRole('heading', { name: '新平台数据' })).toBeVisible({ timeout: 2000 })
+  } finally {
+    release()
+  }
   await expect(page.getByRole('heading', { name: '旧平台数据' })).toHaveCount(0)
 })
 

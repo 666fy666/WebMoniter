@@ -3,6 +3,7 @@
 import asyncio
 import gzip
 import json
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -130,3 +131,84 @@ def test_tls_context_reuses_verified_ca_configuration():
     assert http.get_certifi_ssl_context() is context
     assert context.check_hostname is True
     assert context.verify_mode == http.ssl.CERT_REQUIRED
+
+
+@pytest.mark.asyncio
+async def test_metrics_capture_full_response_and_avoid_sensitive_labels(monkeypatch):
+    from src.observability import metrics
+
+    monkeypatch.setattr(metrics, "_http", {})
+
+    async def stream(scope, receive, send):
+        scope["route"] = SimpleNamespace(path="/api/data/{platform}/{item_id}")
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await asyncio.sleep(0.01)
+        await send({"type": "http.response.body", "body": b"{}"})
+
+    messages = await _request(WebPerformanceMiddleware(stream), "/api/data/weibo/private-user")
+    assert b"x-request-id" in dict(messages[0]["headers"])
+    routes = metrics.diagnostics()["routes"]
+    assert len(routes) == 1 and routes[0]["p95_ms"] >= 8
+    assert "private-user" not in str(routes)
+
+    async def failed(scope, receive, send):
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError):
+        await _request(WebPerformanceMiddleware(failed), "/api/private-user")
+    assert metrics.diagnostics()["routes"][-1]["statuses"] == {500: 1}
+
+
+@pytest.mark.asyncio
+async def test_full_readiness_requires_running_scheduler(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from apscheduler.schedulers.base import STATE_PAUSED, STATE_RUNNING
+
+    from src.storage import database
+    from src.web import app as module
+
+    db = AsyncMock()
+    db.__aenter__.return_value = db
+    db.execute_query.return_value = [(1,)]
+    monkeypatch.setattr(database, "AsyncDatabase", lambda: db)
+    monkeypatch.setattr(module, "get_execution_service", lambda: AsyncMock())
+    app = create_web_app()
+    app.state.full_runtime = True
+    assert (await _request(app, "/health/ready"))[0]["status"] == 503
+    app.state.runtime_ready = True
+    scheduler = SimpleNamespace(state=STATE_PAUSED)
+    app.state.scheduler = SimpleNamespace(scheduler=scheduler, shutdown_requested=False)
+    assert (await _request(app, "/health/ready"))[0]["status"] == 503
+    scheduler.state = STATE_RUNNING
+    assert (await _request(app, "/health/ready"))[0]["status"] == 200
+    app.state.scheduler.shutdown_requested = True
+    assert (await _request(app, "/health/ready"))[0]["status"] == 503
+
+
+def test_log_emit_skips_directory_scan_and_protects_open_handler(tmp_path, monkeypatch):
+    from src.jobs import log_manager
+
+    handler = log_manager.DailyRotatingFileHandler(tmp_path, "test")
+    try:
+        enforce = log_manager.enforce_log_budget
+        monkeypatch.setattr(
+            log_manager, "enforce_log_budget", lambda *_: pytest.fail("inline scan")
+        )
+        handler.emit(logging.makeLogRecord({"msg": "kept"}))
+        enforce(tmp_path, limit=0)
+        assert list(tmp_path.glob("*.log"))
+    finally:
+        handler.close()
+
+
+def test_benchmark_percentiles_are_nearest_rank_and_allow_empty_routes():
+    from scripts.container_benchmark import distribution
+
+    assert distribution([])["p95_ms"] is None
+    assert distribution(range(1, 101)) == {
+        "samples": 100,
+        "p50_ms": 50,
+        "p95_ms": 95,
+        "p99_ms": 99,
+    }

@@ -24,7 +24,7 @@ curl -fsS http://127.0.0.1:8866/health/ready
 
 ## 登录失败
 
-已有账户请使用当前密码，修改初始密码环境变量不会重置账户。启用 `WEBMONITER_SECURE_COOKIE=1` 时须通过 HTTPS 访问。使用 HTTP 或 SSH 隧道时设为 `0` 并重建容器。连续登录失败触发限流时，等待 5 分钟再试。
+未指定初始密码时，从应用数据目录的 `initial_password.txt` 读取随机密码。改密后该文件自动删除。若只有此文件而没有 `auth.json`，先确认数据目录和备份，优先恢复原凭据。已有账户请使用当前密码，修改初始密码环境变量不会重置账户。启用 `WEBMONITER_SECURE_COOKIE=1` 时须通过 HTTPS 访问。使用 HTTP 或 SSH 隧道时设为 `0` 并重建容器。连续登录失败触发限流时，等待 5 分钟再试。
 
 <a id="results"></a>
 

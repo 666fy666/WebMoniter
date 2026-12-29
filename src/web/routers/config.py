@@ -25,6 +25,7 @@ from src.web.config_io import (
     _merge_and_validate_and_save_config,
     _validate_and_save_config,
 )
+from src.web.security import authenticated
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -50,8 +51,7 @@ def _validate_yaml_content(yaml_content: str) -> JSONResponse | None:
 @router.get("/api/config/metadata")
 async def get_config_metadata_api(request: Request):
     """获取配置页所需的只读元数据。"""
-    session_id = request.session.get("session_id")
-    if not check_login(session_id):
+    if not await authenticated(request, check_login):
         return _unauthorized_response()
 
     def _task_to_json(spec):
@@ -88,8 +88,7 @@ async def get_config_metadata_api(request: Request):
 @router.get("/api/config")
 async def get_config_api(request: Request, format: str = "json"):
     """获取配置文件内容。"""
-    session_id = request.session.get("session_id")
-    if not check_login(session_id):
+    if not await authenticated(request, check_login):
         return _unauthorized_response()
 
     try:
@@ -121,8 +120,7 @@ async def get_config_api(request: Request, format: str = "json"):
 @router.post("/api/config")
 async def save_config_api(request: Request):
     """保存配置文件。"""
-    session_id = request.session.get("session_id")
-    if not check_login(session_id):
+    if not await authenticated(request, check_login):
         return _unauthorized_response()
 
     try:
@@ -179,8 +177,7 @@ async def save_config_api(request: Request):
 @router.get("/api/database/status")
 async def get_database_status_api(request: Request):
     """返回脱敏后的数据库运行状态。"""
-    session_id = request.session.get("session_id")
-    if not check_login(session_id):
+    if not await authenticated(request, check_login):
         return _unauthorized_response()
     return JSONResponse(await get_database_status(), headers=_NO_STORE_HEADERS)
 
@@ -188,8 +185,7 @@ async def get_database_status_api(request: Request):
 @router.post("/api/database/test")
 async def test_database_connection_api(request: Request):
     """测试尚未保存的 MySQL 配置，不修改 config.yml。"""
-    session_id = request.session.get("session_id")
-    if not check_login(session_id):
+    if not await authenticated(request, check_login):
         return _unauthorized_response()
 
     try:

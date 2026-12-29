@@ -11,13 +11,13 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from dataclasses import dataclass
 
 import requests
 
 from src.jobs.registry import register_task
+from src.jobs.sync_work import run_sync_guarded
 from src.jobs.task_outcome import TASK_FAILED, TASK_SUCCESS
 from src.settings.config import AppConfig, get_config
 from src.tasks.common import (
@@ -128,7 +128,7 @@ async def run_kjwj_checkin_once() -> bool:
     any_success = False
     for idx, acc in enumerate(cfg.accounts, start=1):
         logger.info("科技玩家签到：开始处理第 %d 个账号（%s）", idx, acc.username)
-        msg = await asyncio.to_thread(_sign_for_account, acc.username, acc.password)
+        msg = await run_sync_guarded(_sign_for_account, acc.username, acc.password)
         lines.append(msg)
         if not msg.startswith("❌"):
             any_success = True

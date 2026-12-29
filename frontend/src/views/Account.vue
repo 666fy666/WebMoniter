@@ -32,7 +32,7 @@ async function changePassword() {
 async function logout() {
   try {
     await api('/logout', { method: 'POST' })
-    session.authenticated = false
+    session.invalidate()
     await router.replace('/login')
   } catch (e) {
     ui.notify((e as Error).message)

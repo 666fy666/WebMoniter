@@ -189,3 +189,109 @@ async def test_job_timeout_cleans_up(tmp_path):
         assert (await service.list_runs())[0]["message"] == "任务执行超时"
     finally:
         await service.stop()
+
+
+@pytest.mark.asyncio
+async def test_timeout_retains_ownership_and_slot_until_thread_exits(tmp_path):
+    import threading
+
+    from src.jobs.sync_work import run_sync_guarded
+    from src.observability import metrics
+
+    service = ExecutionService(tmp_path / "runs.db", concurrency=1, job_timeout=0.1)
+    started, release = threading.Event(), threading.Event()
+    drained_before = metrics.counts["sync_draining"]
+    second = asyncio.Event()
+
+    def blocking():
+        started.set()
+        assert release.wait(5)
+        return True
+
+    async def other():
+        second.set()
+        return True
+
+    await service.start()
+    try:
+        first = await service.submit("first", lambda: run_sync_guarded(blocking), "scheduled")
+        async with asyncio.timeout(2):
+            while not started.is_set() or metrics.counts["sync_draining"] == drained_before:
+                await asyncio.sleep(0.005)
+        duplicate = await service.submit("first", other, "manual")
+        assert duplicate == {"run_id": first["run_id"], "duplicate": True}
+        await service.submit("other", other)
+        await asyncio.sleep(0.02)
+        assert not second.is_set()
+        release.set()
+        await asyncio.wait_for(service.queue.join(), 2)
+        rows = {r["job_id"]: r["status"] for r in await service.list_runs()}
+        assert rows == {"first": "timeout", "other": "success"}
+        assert not service.active
+        assert metrics.counts["sync_draining"] == drained_before
+    finally:
+        release.set()
+        await service.stop()
+
+
+@pytest.mark.asyncio
+async def test_guard_survives_repeated_cancel_and_late_thread_error():
+    import threading
+
+    from src.jobs.sync_work import run_sync_guarded
+
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+
+    def blocking():
+        loop.call_soon_threadsafe(started.set)
+        release.wait(5)
+        raise ValueError("late failure")
+
+    worker = asyncio.create_task(run_sync_guarded(blocking))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        for _ in range(2):
+            worker.cancel()
+            await asyncio.sleep(0)
+            assert not worker.done()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await worker
+
+
+@pytest.mark.asyncio
+async def test_shutdown_deadline_closes_db_but_does_not_allow_reentry(tmp_path):
+    import threading
+
+    from src.jobs.sync_work import run_sync_guarded
+
+    release = threading.Event()
+    started = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    service = ExecutionService(tmp_path / "runs.db")
+
+    def block():
+        loop.call_soon_threadsafe(started.set)
+        release.wait(5)
+        return True
+
+    await service.start()
+    try:
+        await service.submit("job", lambda: run_sync_guarded(block))
+        await asyncio.wait_for(started.wait(), 2)
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(service.stop(), 0.05)
+        assert service.db is None
+        with pytest.raises(RuntimeError, match="上次执行"):
+            await service.start()
+    finally:
+        release.set()
+        await asyncio.wait_for(service.queue.join(), 2)
+    await service.start()
+    try:
+        assert (await service.list_runs())[0]["status"] == "interrupted"
+    finally:
+        await service.stop()

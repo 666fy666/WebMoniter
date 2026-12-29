@@ -12,7 +12,7 @@ services:
     cpus: 1.75
     pids_limit: 256
     ports:
-      - "0.0.0.0:8866:8866"
+      - "${WEBMONITER_BIND_IP:-127.0.0.1}:8866:8866"
     volumes:
       - type: bind
         source: ./config.yml
@@ -23,9 +23,11 @@ services:
       - ./logs:/app/logs
     environment:
       WEBMONITER_ADMIN_USERNAME: ${WEBMONITER_ADMIN_USERNAME:-admin}
-      WEBMONITER_ADMIN_PASSWORD: ${WEBMONITER_ADMIN_PASSWORD:-123}
+      WEBMONITER_ADMIN_PASSWORD: ${WEBMONITER_ADMIN_PASSWORD:-}
       WEBMONITER_SECURE_COOKIE: ${WEBMONITER_SECURE_COOKIE:-0}
       WEBMONITER_KUAISHOU_COOKIE: ${WEBMONITER_KUAISHOU_COOKIE:-}
+      WEBMONITER_PRIVATE_MEDIA: ${WEBMONITER_PRIVATE_MEDIA:-0}
+      WEBMONITER_AVATAR_CACHE: ${WEBMONITER_AVATAR_CACHE:-1}
       TZ: Asia/Shanghai
     logging:
       driver: json-file

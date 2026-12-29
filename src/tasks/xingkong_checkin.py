@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 
 import requests
 
 from src.jobs.registry import register_task
+from src.jobs.sync_work import run_sync_guarded
 from src.jobs.task_outcome import TASK_FAILED, TASK_SUCCESS
 from src.settings.config import AppConfig, get_config
 from src.tasks.common import (
@@ -106,7 +106,7 @@ async def run_xingkong_checkin_once() -> bool:
         for idx, acc in enumerate(effective):
             u, p = acc.get("username", ""), acc.get("password", "")
             try:
-                ok, msg = await asyncio.to_thread(_run_xingkong_sync, u, p)
+                ok, msg = await run_sync_guarded(_run_xingkong_sync, u, p)
             except Exception as e:
                 ok, msg = False, str(e)
             if ok:

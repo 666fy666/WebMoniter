@@ -110,13 +110,13 @@ bash install.sh docker
 
 The script installs Docker Engine and Compose on Ubuntu 22.04/24.04/26.04 when missing (root or sudo required), pulls full, and starts it in the background. On other systems, install Docker and Compose first. With Compose already installed, you can replace the script with `docker compose up -d --pull always --wait --wait-timeout 180`.
 
-Open **http://127.0.0.1:8866** locally or `http://SERVER_IP:8866` remotely. The current mapping is `0.0.0.0:8866:8866`; allow TCP 8866 from the intended clients in the firewall and cloud security group, and change the default password before exposing the service. For SSH or a host reverse proxy only, change the mapping to `127.0.0.1:8866:8866` and rerun Compose `up`. To use an SSH tunnel, run this on your own computer, replace the destination, keep the connection open, then open the local browser address:
+Open **http://127.0.0.1:8866** on the host. The default binding is localhost only. For a remote server, use an HTTPS proxy or open this SSH tunnel on your computer and keep it running.
 
 ```bash
 ssh -N -L 8866:127.0.0.1:8866 user@server
 ```
 
-Log in with **`admin` / `123`**, change the password, then configure notification channels, accounts and targets and enable the tasks you need. Business tasks start disabled. Check task results in the logs; configuration changes usually apply within about 5 seconds. Existing accounts keep their current password.
+Sign in as `admin` with the password from `data/initial_password.txt` unless you set `WEBMONITER_ADMIN_PASSWORD`. Change the password after login. Existing accounts keep their credentials. Enable only the tasks you need.
 
 #### Update, stop and remove
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { ref, shallowRef, watch } from 'vue'
 import { api } from '../api'
 import { usePolling } from '../composables'
 import Icon from '../components/Icon.vue'
@@ -23,37 +23,25 @@ const platform = ref('weibo'),
   page = ref(1),
   total = ref(0),
   pages = ref(0),
-  items = ref<Item[]>([])
-let generation = 0
-let pendingRefresh = false
+  items = shallowRef<Array<Item & { gallery: ReturnType<typeof images> }>>([])
 const preview = ref<{ images: { src: string; thumb: string }[]; index: number } | null>(null)
-const { error, loading, refresh } = usePolling(async (signal) => {
-  const current = generation
+const { error, loading, refresh, replaceRequest } = usePolling(async (signal) => {
   const result = await api<{ data: Item[]; total: number; total_pages: number }>(
     `/data/${platform.value}?page=${page.value}&page_size=50`,
     { signal },
   )
-  if (generation !== current) return
-  items.value = result.data
+  if (signal.aborted) return
+  items.value = result.data.map((item) => ({ ...item, gallery: images(item) }))
   total.value = result.total
   pages.value = result.total_pages
 }, 30000)
 watch(platform, () => (page.value = 1), { flush: 'sync' })
 watch([platform, page], () => {
   preview.value = null
-  generation++
   items.value = []
   total.value = pages.value = 0
   error.value = ''
-  pendingRefresh = loading.value
-  if (!pendingRefresh) void refresh()
-})
-watch(loading, (busy) => {
-  if (!busy && pendingRefresh) {
-    pendingRefresh = false
-    error.value = ''
-    void nextTick(refresh)
-  }
+  void replaceRequest()
 })
 function name(item: Item) {
   return String(item['用户名'] || item.name || item.uname || item.user_name || '未命名用户')
@@ -144,13 +132,13 @@ function live(item: Item) {
             )
           "
         />
-        <div v-if="images(item).length" class="post-images">
+        <div v-if="item.gallery.length" class="post-images">
           <button
-            v-for="(image, i) in images(item)"
+            v-for="(image, i) in item.gallery"
             :key="i"
             type="button"
             :aria-label="`查看第 ${i + 1} 张图片`"
-            @click="preview = { images: images(item), index: i }"
+            @click="preview = { images: item.gallery, index: i }"
           >
             <img :src="image.thumb" alt="动态图片" loading="lazy" decoding="async" />
           </button>

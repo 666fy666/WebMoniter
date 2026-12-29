@@ -9,13 +9,15 @@ import argparse
 import concurrent.futures
 import http.cookiejar
 import json
+import math
 import os
 import secrets
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
-from collections import deque
+from collections import Counter, defaultdict, deque
 from pathlib import Path
 
 
@@ -57,6 +59,17 @@ def command(*args, **kwargs):
     return subprocess.run(args, check=True, capture_output=True, text=True, **kwargs).stdout.strip()
 
 
+def distribution(samples):
+    ordered = sorted(samples)
+    return {
+        "samples": len(ordered),
+        **{
+            f"p{p}_ms": ordered[math.ceil(len(ordered) * p / 100) - 1] if ordered else None
+            for p in (50, 95, 99)
+        },
+    }
+
+
 def run(image: str, seconds: int, output: Path, *, smoke_only: bool = False):
     container = "webmoniter-bench-" + secrets.token_hex(4)
     environment = {**os.environ, "WEBMONITER_ADMIN_PASSWORD": secrets.token_urlsafe(24)}
@@ -88,6 +101,10 @@ def run(image: str, seconds: int, output: Path, *, smoke_only: bool = False):
         env=environment,
     )
     latencies, errors = deque(maxlen=100000), deque(maxlen=20)
+    by_path = defaultdict(lambda: deque(maxlen=25000))
+    failures = Counter()
+    lock = threading.Lock()
+    resource_samples = deque(maxlen=1440)
     totals = []
     browser = None
     started = time.monotonic()
@@ -171,28 +188,47 @@ def run(image: str, seconds: int, output: Path, *, smoke_only: bool = False):
             ]
             index = 0
             while time.monotonic() < deadline:
+                path = paths[index % len(paths)]
                 start = time.perf_counter()
                 try:
-                    with client.open(base + paths[index % len(paths)], timeout=5) as response:
+                    with client.open(base + path, timeout=5) as response:
                         json.load(response)
-                    latencies.append((time.perf_counter() - start) * 1000)
+                    elapsed = (time.perf_counter() - start) * 1000
+                    with lock:
+                        latencies.append(elapsed)
+                        by_path[path].append(elapsed)
                 except Exception as exc:
-                    errors.append(type(exc).__name__)
+                    with lock:
+                        failures[path] += 1
+                        errors.append(type(exc).__name__)
                 index += 1
                 time.sleep(0.1)
             totals.append(index)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
             futures = [pool.submit(visitor) for _ in range(3)]
-            for future in futures:
-                future.result()
+            while True:
+                done, pending = concurrent.futures.wait(futures, timeout=60)
+                for future in done:
+                    future.result()
+                if not pending:
+                    break
+                current = command(
+                    "docker", "exec", container, "cat", "/sys/fs/cgroup/memory.current"
+                )
+                resource_samples.append(
+                    {
+                        "elapsed_s": round(time.monotonic() - started, 1),
+                        "memory_current_bytes": int(current),
+                    }
+                )
         browser_ok = None
         if browser:
             stdout, _ = browser.communicate(timeout=180)
             browser_ok = browser.returncode == 0 and "browser-model-smoke-ok" in stdout
         peak = int(command("docker", "exec", container, "cat", "/sys/fs/cgroup/memory.peak"))
         state = json.loads(command("docker", "inspect", container, "--format", "{{json .State}}"))
-        ordered = sorted(latencies)
+        summary = distribution(latencies)
         result = {
             "image": image,
             "image_inspect_size_bytes": image_size,
@@ -201,7 +237,15 @@ def run(image: str, seconds: int, output: Path, *, smoke_only: bool = False):
             "local_monitor_snapshots": 50,
             "requests": sum(totals),
             "latency_window": len(latencies),
-            "api_p95_ms": ordered[int((len(ordered) - 1) * 0.95)] if ordered else None,
+            "api_p95_ms": summary["p95_ms"],
+            "api_p99_ms": summary["p99_ms"],
+            "requests_per_second": sum(totals) / seconds,
+            "error_count": sum(failures.values()),
+            "routes": {
+                path: {**distribution(by_path[path]), "error_count": failures[path]}
+                for path in sorted(set(by_path) | set(failures))
+            },
+            "resources": list(resource_samples),
             "memory_peak_bytes": peak,
             "startup_seconds": startup,
             "browser_model_smoke": browser_ok,
@@ -215,7 +259,7 @@ def run(image: str, seconds: int, output: Path, *, smoke_only: bool = False):
         print(json.dumps(result, indent=2))
         if (
             errors
-            or not ordered
+            or not latencies
             or (not smoke_only and result["api_p95_ms"] > 500)
             or (not smoke_only and peak > 1.4 * 1024**3)
             or state["OOMKilled"]

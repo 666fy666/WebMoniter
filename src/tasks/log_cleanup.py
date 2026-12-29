@@ -4,6 +4,7 @@ import logging
 
 from src.jobs.log_manager import LogManager
 from src.jobs.registry import register_task
+from src.jobs.sync_work import run_sync_guarded
 from src.jobs.task_outcome import TASK_SUCCESS
 from src.settings.config import AppConfig, get_config, parse_checkin_time
 
@@ -14,7 +15,7 @@ async def cleanup_logs() -> bool:
     """清理旧日志文件任务。从配置读取保留天数。"""
     config = get_config(reload=False)
     log_manager = LogManager(retention_days=config.retention_days)
-    log_manager.cleanup_old_logs()
+    await run_sync_guarded(log_manager.cleanup_old_logs)
     return TASK_SUCCESS
 
 

@@ -12,6 +12,7 @@ from PIL import Image
 
 from src.jobs.execution import CLEANUP_SQL, ExecutionService
 from src.monitors.weibo_monitor import WeiboMonitor
+from src.services.avatars import avatar_url, cache_stats
 from src.services.media import media_io
 from src.settings.config import AppConfig
 
@@ -99,11 +100,35 @@ async def images(monitor, root):
     }
 
 
+def avatar_lookup(root):
+    media = root / "weibo"
+    media.mkdir()
+    names = [f"user-{i}" for i in range(200)]
+    for name in names[:50]:
+        folder = media / name
+        folder.mkdir()
+        (folder / "avatar_large.jpg").write_bytes(b"local")
+    expected = [avatar_url(media, name) for name in names]
+    timings = []
+    before = cache_stats()
+    for _ in range(6):
+        start = time.perf_counter()
+        assert [avatar_url(media, name, cached=True) for name in names] == expected
+        timings.append((time.perf_counter() - start) * 1000)
+    hits = cache_stats()["hits"] - before["hits"]
+    return {
+        "avatar_cold_ms": round(timings[0], 3),
+        "avatar_warm_ms": round(statistics.median(timings[1:]), 3),
+        "avatar_hits": hits,
+    }
+
+
 async def main():
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         monitor = WeiboMonitor(AppConfig(weibo_uids="1"))
         report = await history(root)
+        report.update(await asyncio.to_thread(avatar_lookup, root))
         report["target_ms"] = {n: await targets(monitor, n) for n in (10, 100, 500)}
         report.update(await images(monitor, root))
         print(json.dumps(report, indent=2))

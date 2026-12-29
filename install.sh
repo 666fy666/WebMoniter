@@ -81,11 +81,11 @@ fi
 docker_command=(docker)
 if ! docker info >/dev/null 2>&1; then
   if [ "$EUID" -ne 0 ]; then
-    docker_command=(sudo --preserve-env=WEBMONITER_IMAGE,WEBMONITER_ADMIN_USERNAME,WEBMONITER_ADMIN_PASSWORD,WEBMONITER_SECURE_COOKIE,WEBMONITER_KUAISHOU_COOKIE docker)
+    docker_command=(sudo --preserve-env=WEBMONITER_IMAGE,WEBMONITER_BIND_IP,WEBMONITER_PRIVATE_MEDIA,WEBMONITER_AVATAR_CACHE,WEBMONITER_ADMIN_USERNAME,WEBMONITER_ADMIN_PASSWORD,WEBMONITER_SECURE_COOKIE,WEBMONITER_KUAISHOU_COOKIE docker)
   fi
   if ! "${docker_command[@]}" info >/dev/null 2>&1; then
     echo 'Docker 服务不可用，请启动 Docker 后重试。' >&2; exit 1
   fi
 fi
 "${docker_command[@]}" compose -f "$project_dir/compose.yaml" up -d --pull always --wait --wait-timeout 180
-printf '\n已启动：http://127.0.0.1:8866（默认账号 admin / 123）\n远程访问可使用已有 HTTPS 入口或 SSH 本地端口转发。\n'
+printf '\n已启动：http://127.0.0.1:8866（首次登录 admin，未指定初始密码时请读取 data/initial_password.txt）\n远程访问可使用已有 HTTPS 入口或 SSH 本地端口转发。\n'

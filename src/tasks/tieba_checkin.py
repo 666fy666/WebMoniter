@@ -9,7 +9,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import logging
 import random
@@ -20,6 +19,7 @@ import requests
 
 from src.core.utils import mask_cookie_for_log
 from src.jobs.registry import register_task
+from src.jobs.sync_work import run_sync_guarded
 from src.jobs.task_outcome import TASK_FAILED, TASK_SUCCESS
 from src.push_channel.manager import UnifiedPushManager, build_push_manager
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours, parse_checkin_time
@@ -86,7 +86,7 @@ class TiebaCheckinConfig:
 
 def _run_tieba_sign_sync(cookie: str) -> tuple[bool, str, int, int, int, int]:
     """
-    在同步上下文中执行贴吧签到（供 asyncio.to_thread 调用）。
+    在同步上下文中执行贴吧签到（供 run_sync_guarded 调用）。
 
     Returns:
         (login_ok, user_name_or_error, success_count, exist_count, error_count, total)
@@ -280,7 +280,7 @@ async def run_tieba_checkin_once() -> bool:
             logger.debug("贴吧签到：正在处理第 %d/%d 个账号", idx + 1, len(effective_cookies))
 
             try:
-                login_ok, user_name_or_err, success, exist, err, total = await asyncio.to_thread(
+                login_ok, user_name_or_err, success, exist, err, total = await run_sync_guarded(
                     _run_tieba_sign_sync, cookie_str
                 )
             except Exception as e:

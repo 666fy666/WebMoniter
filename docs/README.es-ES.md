@@ -114,13 +114,13 @@ bash install.sh docker
 
 Si faltan Docker Engine y Compose, el script los instala en Ubuntu 22.04/24.04/26.04 (requiere root o sudo), descarga full y lo inicia en segundo plano. En otros sistemas, instale Docker y Compose primero. Si ya dispone de Compose, puede sustituir el script por `docker compose up -d --pull always --wait --wait-timeout 180`.
 
-Abra **http://127.0.0.1:8866** localmente o `http://IP_DEL_SERVIDOR:8866` de forma remota. El mapeo actual es `0.0.0.0:8866:8866`; permita TCP 8866 desde los clientes previstos en el cortafuegos y el grupo de seguridad, y cambie la contraseña antes de exponer el servicio. Para usar solo SSH o un proxy en el host, cambie el mapeo a `127.0.0.1:8866:8866` y vuelva a ejecutar Compose `up`. Para el túnel SSH, ejecute lo siguiente en su ordenador, sustituya el destino y mantenga la conexión abierta; después abra la dirección local:
+Abra **http://127.0.0.1:8866** en el servidor. Por defecto solo se permite acceso local. Para el acceso remoto, use HTTPS o mantenga abierto este túnel SSH en su equipo.
 
 ```bash
 ssh -N -L 8866:127.0.0.1:8866 user@server
 ```
 
-Inicie sesión con **`admin` / `123`**, cambie la contraseña y configure los canales, cuentas y objetivos antes de activar las tareas necesarias. Las tareas de negocio están desactivadas inicialmente. Revise los resultados en los registros; los cambios de configuración suelen aplicarse en unos 5 segundos. Las cuentas existentes conservan su contraseña.
+Inicie sesión como `admin` con la contraseña de `data/initial_password.txt` si no definió `WEBMONITER_ADMIN_PASSWORD`. Cámbiela al entrar. Las cuentas existentes conservan su contraseña. Active solo las tareas necesarias.
 
 #### Actualizar, detener y eliminar
 

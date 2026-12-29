@@ -17,14 +17,21 @@ from src.web.data_support import (
     PLATFORM_PRIMARY_KEY,
     VALID_PLATFORMS,
     _row_to_item,
+    _weibo_row_to_item,
 )
+from src.web.security import authenticated
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
 def _list_response(platform: str, rows: list[tuple], **metadata) -> JSONResponse:
-    return JSONResponse({"data": [_row_to_item(platform, row) for row in rows], **metadata})
+    items = (
+        [_weibo_row_to_item(row, cached=True) for row in rows]
+        if platform == "weibo"
+        else [_row_to_item(platform, row) for row in rows]
+    )
+    return JSONResponse({"data": items, **metadata})
 
 
 async def _get_weibo_page(
@@ -43,8 +50,7 @@ async def _get_weibo_page(
 @router.get("/api/data/huya/images")
 async def get_huya_images(request: Request, rooms: str = ""):
     """获取虎牙房间封面和头像 URL（需登录）。用于数据展示页异步加载图片。"""
-    session_id = request.session.get("session_id")
-    if not check_login(session_id):
+    if not await authenticated(request, check_login):
         return JSONResponse({"error": "未授权"}, status_code=status.HTTP_401_UNAUTHORIZED)
 
     room_ids = list(dict.fromkeys(r.strip() for r in rooms.split(",") if r.strip()))
@@ -79,8 +85,7 @@ async def get_huya_images(request: Request, rooms: str = ""):
 @router.get("/api/data/{platform}/{item_id}")
 async def get_data_item(request: Request, platform: str, item_id: str):
     """按平台与主键 ID 获取单条监控数据（需登录）。"""
-    session_id = request.session.get("session_id")
-    if not check_login(session_id):
+    if not await authenticated(request, check_login):
         return JSONResponse({"error": "未授权"}, status_code=status.HTTP_401_UNAUTHORIZED)
 
     if platform not in VALID_PLATFORMS:
@@ -97,7 +102,7 @@ async def get_data_item(request: Request, platform: str, item_id: str):
         if not rows:
             return JSONResponse({"error": "未找到该资源"}, status_code=404)
 
-        data = _row_to_item(platform, rows[0])
+        data = await asyncio.to_thread(_row_to_item, platform, rows[0])
         return JSONResponse({"data": data})
     except Exception as e:
         logger.error("获取单条数据失败: %s", e)
@@ -116,8 +121,7 @@ async def get_table_data(
     id: str | None = None,
 ):
     """获取监控数据列表（需登录）。支持分页与按主键过滤。"""
-    session_id = request.session.get("session_id")
-    if not check_login(session_id):
+    if not await authenticated(request, check_login):
         return JSONResponse({"error": "未授权"}, status_code=status.HTTP_401_UNAUTHORIZED)
 
     if platform not in VALID_PLATFORMS or platform not in _PLATFORM_LIST_SQL:
@@ -198,7 +202,7 @@ async def get_monitor_status_item(request: Request, platform: str, item_id: str)
         if not rows:
             return JSONResponse({"error": "未找到该资源"}, status_code=404)
 
-        data = _row_to_item(platform, rows[0])
+        data = await asyncio.to_thread(_row_to_item, platform, rows[0])
 
         return JSONResponse(
             {

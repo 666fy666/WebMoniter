@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import logging
 import time
@@ -10,6 +9,7 @@ import time
 import requests
 
 from src.jobs.registry import register_task
+from src.jobs.sync_work import run_sync_guarded
 from src.jobs.task_outcome import TASK_FAILED, TASK_SUCCESS
 from src.settings.config import AppConfig, get_config
 from src.tasks.common import (
@@ -108,7 +108,7 @@ async def run_ydwx_checkin_once() -> bool:
         for idx, acc in enumerate(effective):
             dp, tk = acc.get("device_params", ""), acc.get("token", "")
             try:
-                ok, msg = await asyncio.to_thread(_run_ydwx_sync, dp, tk)
+                ok, msg = await run_sync_guarded(_run_ydwx_sync, dp, tk)
             except Exception as e:
                 ok, msg = False, str(e)
             if ok:

@@ -241,7 +241,7 @@ def main():
             print(f"源码环境准备完成；启动：bash install.sh source{suffix}", flush=True)
             return
         print(
-            f"启动 WebMoniter：http://localhost:{os.environ.get('PORT', '8866')}（默认账号 admin / 123）",
+            f"启动 WebMoniter：http://localhost:{os.environ.get('PORT', '8866')}（首次登录 admin，未指定初始密码时请读取 data/initial_password.txt）",
             flush=True,
         )
         os.execv(str(python), [str(python), str(ROOT / "main.py")])

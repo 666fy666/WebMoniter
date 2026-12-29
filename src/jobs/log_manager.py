@@ -1,5 +1,6 @@
 """日志管理模块 - 统一管理日志文件"""
 
+import asyncio
 import contextvars
 import logging
 import logging.handlers
@@ -8,6 +9,8 @@ import re
 import time
 from datetime import datetime
 from pathlib import Path
+from threading import RLock
+from weakref import WeakSet
 
 # 当前执行中的任务 ID，用于任务专属日志文件只记录该任务的日志（避免多任务并发时混在一起）
 _current_job_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
@@ -15,13 +18,18 @@ _current_job_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 )
 
 
+_file_lock = RLock()
+_open_handlers: WeakSet[logging.FileHandler] = WeakSet()
+
+
+async def maintain_log_budget(directory: Path) -> None:
+    while True:
+        await asyncio.to_thread(enforce_log_budget, directory)
+        await asyncio.sleep(60)
+
+
 def enforce_log_budget(directory: Path, limit: int = 100 * 1024 * 1024) -> None:
     """Delete oldest inactive logs first; never unlink an open logging destination."""
-    active = {
-        Path(h.baseFilename).resolve()
-        for h in logging.root.handlers
-        if isinstance(h, logging.FileHandler)
-    }
     try:
         files = sorted(
             ((p.stat().st_mtime, p.stat().st_size, p) for p in directory.glob("*.log*")),
@@ -31,9 +39,15 @@ def enforce_log_budget(directory: Path, limit: int = 100 * 1024 * 1024) -> None:
         for _, size, path in files:
             if total <= limit:
                 break
-            if path.resolve() not in active:
-                path.unlink(missing_ok=True)
-                total -= size
+            with _file_lock:
+                active = {
+                    Path(h.baseFilename)
+                    for h in (*logging.root.handlers, *_open_handlers)
+                    if isinstance(h, logging.FileHandler) and not h._closed
+                }
+                if path.absolute() not in active:
+                    path.unlink(missing_ok=True)
+                    total -= size
     except OSError:
         # A parallel rotation can remove a file between stat and unlink.
         pass
@@ -83,7 +97,11 @@ class DailyRotatingFileHandler(logging.handlers.RotatingFileHandler):
             maxBytes=10 * 1024 * 1024,
             backupCount=2,
         )
-        self._last_budget_check = 0.0
+
+    def _open(self):
+        with _file_lock:
+            _open_handlers.add(self)
+            return super()._open()
 
     def _update_file(self):
         """更新当前日期和文件路径"""
@@ -106,7 +124,7 @@ class DailyRotatingFileHandler(logging.handlers.RotatingFileHandler):
                 self.stream = None
 
             # 更新文件路径
-            self.baseFilename = new_file_str
+            self.baseFilename = os.path.abspath(new_file_str)
 
             # 确保目录存在
             new_file.parent.mkdir(parents=True, exist_ok=True)
@@ -122,9 +140,6 @@ class DailyRotatingFileHandler(logging.handlers.RotatingFileHandler):
 
         # 调用父类的emit方法写入日志
         super().emit(record)
-        if time.monotonic() - self._last_budget_check > 60:
-            self._last_budget_check = time.monotonic()
-            enforce_log_budget(self.log_dir)
 
 
 class TaskLogFilter(logging.Filter):

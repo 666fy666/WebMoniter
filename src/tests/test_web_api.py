@@ -139,12 +139,13 @@ async def test_weibo_paginates_before_conversion_and_keeps_stable_order(web_requ
 
     converted = []
 
-    def convert(platform, row):
+    def convert(row, *, cached):
+        assert cached
         converted.append(row[0])
         return {"UID": row[0]}
 
     monkeypatch.setattr(data, "AsyncDatabase", Database)
-    monkeypatch.setattr(data, "_row_to_item", convert)
+    monkeypatch.setattr(data, "_weibo_row_to_item", convert)
     response = await data.get_table_data(web_request, "weibo", page=2, page_size=2)
     body = json.loads(response.body)
     assert body == {
@@ -267,3 +268,57 @@ def test_log_tail_handles_short_files_and_single_long_line(tmp_path, content):
     recent, total = logs._read_log_file_sync(path, 3)
     assert recent == content.splitlines(keepends=True)[-3:]
     assert total == len(content.splitlines())
+
+
+def test_avatar_cache_ttl_bounds_and_write_invalidation(tmp_path, monkeypatch):
+    from src.services import avatars
+
+    now = 0
+    monkeypatch.setattr(avatars, "_enabled", True)
+    monkeypatch.setattr(avatars, "_cache", avatars.OrderedDict())
+    monkeypatch.setattr(avatars, "_LIMIT", 2)
+    monkeypatch.setattr(avatars, "monotonic", lambda: now)
+    user = tmp_path / "a_b"
+    user.mkdir()
+
+    def get():
+        return avatars.avatar_url(tmp_path, "a/b", cached=True)
+
+    assert get() == ""
+    image = user / "avatar_large.jpg"
+    image.write_bytes(b"ok")
+    assert get() == ""
+    now = 30
+    assert get().endswith("/a_b/avatar_large.jpg")
+    image.unlink()
+    assert get()
+    now = 330
+    assert get() == ""
+    image.write_bytes(b"ok")
+    avatars.invalidate_avatar(user)
+    assert get()
+    for i in range(5):
+        avatars.avatar_url(tmp_path, str(i), cached=True)
+    assert len(avatars._cache) == 2
+
+
+def test_avatar_invalidation_during_lookup_and_io_failure(tmp_path, monkeypatch):
+    from src.services import avatars
+
+    monkeypatch.setattr(avatars, "_enabled", True)
+    calls = []
+
+    def lookup(root, directory):
+        calls.append(directory)
+        if len(calls) == 1:
+            avatars.invalidate_avatar(root / directory)
+            return ""
+        if len(calls) == 2:
+            raise OSError()
+        return "/weibo_img/a/profile_image.jpg"
+
+    monkeypatch.setattr(avatars, "_lookup", lookup)
+    results = [avatars.avatar_url(tmp_path, "a", cached=True) for _ in range(4)]
+    assert results[:2] == ["", ""]
+    assert results[2] == results[3] == "/weibo_img/a/profile_image.jpg"
+    assert len(calls) == 3

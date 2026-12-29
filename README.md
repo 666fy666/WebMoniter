@@ -116,13 +116,13 @@ docker compose up -d
 
 <a id="docker-first-use"></a>
 
-1. 打开 <http://127.0.0.1:8866>（服务器用 `http://服务器IP:8866`）。
-2. 使用 `admin` / `123` 登录，并立即修改密码。
+1. 在部署主机打开 <http://127.0.0.1:8866>，远程访问请使用 HTTPS 反代或 SSH 隧道。
+2. 首次使用 `admin` 登录。未设置 `WEBMONITER_ADMIN_PASSWORD` 时，从部署主机的 `data/initial_password.txt` 读取随机初始密码，改密后该文件自动删除。已有账户沿用原密码。
 3. 在「配置管理」填写推送渠道、账号或 Cookie、监控目标，启用需要的任务后保存。修改约 5 秒生效。
 
 样例里部分监控默认开启，请换成真实 Cookie / 目标，或先关闭暂不使用的任务。微博 Cookie：登录 [微博网页版](https://weibo.com) → F12 → Network → 复制请求头 Cookie，填入 `weibo.cookie`。也可启用 CookieCloud 自动同步，见 [Cookie 说明](docs/guides/tasks/monitors.md) 与 [CookieCloud](docs/guides/tasks/checkin.md#使用-cookiecloud-自动同步)。
 
-对外开放前修改默认密码，并放行 TCP 8866。HTTPS、SSH 隧道与目录权限见 [部署指南](docs/DEPLOYMENT.md)。Ubuntu 缺少 Docker 时，准备好 `config.yml` 后可运行 `bash install.sh docker`。
+升级后端口默认仅绑定本机，需直接访问时请显式设置 `WEBMONITER_BIND_IP`，并限制允许的来源。HTTPS、SSH 隧道与目录权限见 [部署指南](docs/DEPLOYMENT.md)。Ubuntu 缺少 Docker 时，准备好 `config.yml` 后可运行 `bash install.sh docker`。
 
 常用命令均在仓库根目录执行：
 

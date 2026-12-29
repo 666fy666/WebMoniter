@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 
@@ -15,6 +14,7 @@ import requests
 
 from src.core.utils import mask_cookie_for_log
 from src.jobs.registry import register_task
+from src.jobs.sync_work import run_sync_guarded
 from src.jobs.task_outcome import TASK_FAILED, TASK_SUCCESS
 from src.settings.config import AppConfig, get_config
 from src.tasks.common import (
@@ -128,7 +128,7 @@ async def run_fg_checkin_once() -> bool:
     ) as push_manager:
         for idx, cookie_str in enumerate(effective):
             try:
-                ok, msg = await asyncio.to_thread(_run_fg_sign_sync, cookie_str)
+                ok, msg = await run_sync_guarded(_run_fg_sign_sync, cookie_str)
             except Exception as e:
                 logger.error("富贵论坛签到：第 %d 个账号异常: %s", idx + 1, e)
                 ok, msg = False, str(e)

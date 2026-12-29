@@ -33,7 +33,11 @@ from src.settings.db_sync import sync_config_to_db
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_BIND_HOST = "0.0.0.0"
+DEFAULT_BIND_HOST = (
+    "0.0.0.0"
+    if os.getenv("WEBMONITER_DOCKER") == "1"
+    else os.getenv("WEBMONITER_BIND_IP", "127.0.0.1")
+)
 ENV_PORT = "PORT"
 DEFAULT_PORT = 8866
 WEB_SHUTDOWN_WAIT_SEC = 5.0
@@ -102,33 +106,29 @@ def start_uvicorn_background(server: uvicorn.Server, log: logging.Logger) -> asy
     async def _serve() -> None:
         try:
             await server.serve()
-        except asyncio.CancelledError:
-            pass
-        except Exception as e:
-            log.error("Web服务器运行出错: %s", e, exc_info=True)
+        except SystemExit as exc:
+            # Uvicorn 在绑定失败时调用 sys.exit，转换为可监督的启动异常。
+            raise RuntimeError("Web服务器启动失败") from exc
+        except Exception:
+            log.exception("Web服务器运行出错")
+            raise
 
-    return asyncio.create_task(_serve())
+    return asyncio.create_task(_serve(), name="uvicorn")
 
 
 async def shutdown_web_server(server: uvicorn.Server, web_task: asyncio.Task[Any]) -> None:
     """请求 Uvicorn 退出并等待后台任务结束（带超时）。"""
+    server.should_exit = True
+    if web_task.done():
+        if not web_task.cancelled():
+            web_task.exception()
+        return
     try:
-        server.should_exit = True
-        if web_task.done():
-            return
-        try:
-            await asyncio.wait_for(web_task, timeout=WEB_SHUTDOWN_WAIT_SEC)
-        except TimeoutError:
-            logger.debug("Web服务器关闭超时，强制取消")
-            web_task.cancel()
-            try:
-                await web_task
-            except (asyncio.CancelledError, Exception):
-                pass
-        except (asyncio.CancelledError, Exception):
-            pass
-    except Exception as e:
-        logger.debug("停止Web服务器时出错（可忽略）: %s", e)
+        await asyncio.wait_for(web_task, timeout=WEB_SHUTDOWN_WAIT_SEC)
+    except TimeoutError:
+        logger.warning("Web服务器关闭超时")
+    except Exception:
+        logger.exception("Web服务器关闭失败")
 
 
 async def cancel_web_task(web_task: asyncio.Task[Any]) -> None:
@@ -216,7 +216,20 @@ async def register_and_prime_jobs(scheduler: TaskScheduler, config: AppConfig) -
             return
         await _run_initial_pass([job], lambda: scheduler.shutdown_requested)
         await asyncio.sleep(0.1)
-    await _run_initial_pass(tasks, lambda: scheduler.shutdown_requested)
+    if tasks:
+        # 上次执行结果不明的外部写操作，等待下次计划执行或显式手动触发。
+        service = get_execution_service()
+        await service.start()
+        uncertain = {
+            row["job_id"]
+            for row in await service.list_runs(200, latest_per_job=True)
+            if row["status"] in {"interrupted", "timeout"} and row["started_at"] is not None
+        }
+        for job in tasks:
+            if job.job_id in uncertain and job.job_id != "log_cleanup":
+                logger.warning("跳过上次结果不明的启动任务 job=%s", job.job_id)
+                continue
+            await _run_initial_pass([job], lambda: scheduler.shutdown_requested)
 
 
 def _format_reload_summary(updates: list[str]) -> str:

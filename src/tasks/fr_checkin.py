@@ -12,7 +12,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 import time
@@ -21,6 +20,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from src.jobs.registry import register_task
+from src.jobs.sync_work import run_sync_guarded
 from src.jobs.task_outcome import TASK_FAILED, TASK_SUCCESS
 from src.push_channel.manager import UnifiedPushManager, build_push_manager
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours, parse_checkin_time
@@ -107,7 +107,7 @@ async def run_fr_checkin_once() -> bool:
         return TASK_FAILED
     cookie = getattr(app_cfg, "fr_cookie", "") or ""
 
-    text = await asyncio.to_thread(_run_fr_sync, cookie)
+    text = await run_sync_guarded(_run_fr_sync, cookie)
     if not text:
         return TASK_FAILED
 

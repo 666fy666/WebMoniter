@@ -26,6 +26,7 @@ router = APIRouter(prefix="/api/v1")
 protected = APIRouter(dependencies=[Depends(require_login)])
 _attempts: OrderedDict[str, list[float]] = OrderedDict()
 _login_slot = asyncio.Semaphore(2)
+_credential_lock = asyncio.Lock()
 
 
 def task_dependencies_available(job_id: str) -> bool:
@@ -35,6 +36,54 @@ def task_dependencies_available(job_id: str) -> bool:
         "weibo_cookie_refresh": ("selenium",),
     }
     return all(importlib.util.find_spec(name) is not None for name in packages.get(job_id, ()))
+
+
+class SessionResponse(BaseModel):
+    authenticated: bool
+    csrf_token: str
+
+
+class RunReceipt(BaseModel):
+    run_id: str
+    duplicate: bool
+
+
+class RunRecord(BaseModel):
+    run_id: str
+    job_id: str
+    source: str
+    status: str
+    created_at: float
+    started_at: float | None
+    finished_at: float | None
+    message: str
+    total: int
+    succeeded: int
+    failed: int
+    skipped: int
+    duration_ms: float
+
+
+class TaskRow(BaseModel):
+    job_id: str
+    description: str
+    kind: str
+    section: str
+    enabled: bool
+    available: bool
+    next_run: str | None
+    last_run: RunRecord | None
+
+
+class TaskDelta(BaseModel):
+    version: str
+    reset: bool
+    tasks: list[TaskRow]
+
+
+class OverviewResponse(TaskDelta):
+    runs: list[RunRecord] = Field(default_factory=list)
+    metrics: dict
 
 
 class LoginBody(BaseModel):
@@ -53,16 +102,18 @@ class ConfigBody(BaseModel):
     content: str | None = Field(default=None, max_length=1024 * 1024)
 
 
-@router.get("/session")
+@router.get("/session", response_model=SessionResponse)
 async def session(request: Request):
     request.session.setdefault("csrf", secrets.token_urlsafe(32))
     return {
-        "authenticated": auth.check_login(request.session.get("session_id")),
+        "authenticated": await asyncio.to_thread(
+            auth.check_login, request.session.get("session_id")
+        ),
         "csrf_token": request.session["csrf"],
     }
 
 
-@router.post("/login")
+@router.post("/login", response_model=SessionResponse)
 async def login(request: Request, body: LoginBody):
     address = request.client.host if request.client else "unknown"
     now = time.monotonic()
@@ -83,24 +134,28 @@ async def login(request: Request, body: LoginBody):
         )
     if body.username != credentials["username"] or not valid:
         raise HTTPException(401, "用户名或密码错误")
-    _attempts.pop(address, None)
-    auth.revoke_session(request.session.get("session_id"))
-    request.session.clear()
-    request.session.update(session_id=secrets.token_urlsafe(32), csrf=secrets.token_urlsafe(32))
-    auth.register_session(request.session["session_id"])
+    async with _credential_lock:
+        # 密码验证期间若发生改密，不得用旧密码登记新会话。
+        if await asyncio.to_thread(auth.load_auth) != credentials:
+            raise HTTPException(401, "用户名或密码错误")
+        _attempts.pop(address, None)
+        await asyncio.to_thread(auth.revoke_session, request.session.get("session_id"))
+        request.session.clear()
+        request.session.update(session_id=secrets.token_urlsafe(32), csrf=secrets.token_urlsafe(32))
+        await asyncio.to_thread(auth.register_session, request.session["session_id"])
     return {"authenticated": True, "csrf_token": request.session["csrf"]}
 
 
 @protected.post("/logout")
 async def logout(request: Request):
-    auth.revoke_session(request.session.get("session_id"))
+    await asyncio.to_thread(auth.revoke_session, request.session.get("session_id"))
     request.session.clear()
     return {"success": True}
 
 
 @protected.post("/password")
 async def password(request: Request, body: PasswordBody):
-    async with _login_slot:
+    async with _credential_lock, _login_slot:
         credentials = await asyncio.to_thread(auth.load_auth)
         if not await asyncio.to_thread(
             auth.verify_password, body.old_password, credentials["password_hash"]
@@ -109,13 +164,14 @@ async def password(request: Request, body: PasswordBody):
         credentials["password_hash"] = await asyncio.to_thread(
             auth.hash_password, body.new_password
         )
-        if not await asyncio.to_thread(auth.save_auth, credentials):
+        if not await asyncio.to_thread(
+            auth.change_password, credentials, request.session["session_id"]
+        ):
             raise HTTPException(503, "密码保存失败")
-    auth.replace_sessions_with(request.session["session_id"])
     return {"success": True}
 
 
-@protected.get("/tasks")
+@protected.get("/tasks", response_model=TaskDelta)
 async def tasks(request: Request, version: str = ""):
     from src.jobs.registry import monitor_job_enabled, task_job_enabled
 
@@ -183,7 +239,14 @@ def _task_delta(history, version):
     }
 
 
-@protected.get("/overview")
+@protected.get("/metrics")
+async def runtime_metrics():
+    from src.storage.database import pool_usage
+
+    return {**metrics.diagnostics(), "mysql_pool": pool_usage()}
+
+
+@protected.get("/overview", response_model=OverviewResponse, response_model_exclude_unset=True)
 async def overview(request: Request, version: str = ""):
     service = get_execution_service()
     result = await tasks(request, version)
@@ -193,8 +256,10 @@ async def overview(request: Request, version: str = ""):
     return result
 
 
-@protected.post("/tasks/{job_id}/runs", status_code=202)
-async def run_task(job_id: str):
+@protected.post("/tasks/{job_id}/runs", status_code=202, response_model=RunReceipt)
+async def run_task(job_id: str, request: Request):
+    if request.app.state.full_runtime and not request.app.state.runtime_ready:
+        raise HTTPException(503, "服务正在启动或关闭", headers={"Retry-After": "5"})
     job = next((j for j in MONITOR_JOBS + TASK_JOBS if j.job_id == job_id), None)
     if job is None:
         raise HTTPException(404, "任务不存在或依赖未安装")
@@ -226,7 +291,7 @@ async def runs(limit: int = Query(default=50, ge=1, le=200)):
     return {"runs": await get_execution_service().list_runs(limit)}
 
 
-@protected.get("/runs/{run_id}")
+@protected.get("/runs/{run_id}", response_model=RunRecord)
 async def run_status(run_id: str):
     records = await get_execution_service().list_runs(run_id=run_id)
     if not records:
@@ -330,9 +395,13 @@ async def logs(
 ):
     if task and task not in {s.job_id for s in (*MONITOR_SPECS, *TASK_SPECS)}:
         raise HTTPException(404, "任务不存在")
-    manager = LogManager()
-    path = manager.get_task_log_file(task) if task else manager.get_log_file("main")
-    return await asyncio.to_thread(read_log_chunk, path, cursor, lines)
+
+    def read():
+        manager = LogManager()
+        path = manager.get_task_log_file(task) if task else manager.get_log_file("main")
+        return read_log_chunk(path, cursor, lines)
+
+    return await asyncio.to_thread(read)
 
 
 router.include_router(protected)

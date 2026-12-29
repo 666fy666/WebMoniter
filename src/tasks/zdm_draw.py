@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 
@@ -15,6 +14,7 @@ import requests
 
 from src.core.utils import mask_cookie_for_log
 from src.jobs.registry import register_task
+from src.jobs.sync_work import run_sync_guarded
 from src.jobs.task_outcome import TASK_FAILED, TASK_SUCCESS
 from src.settings.config import AppConfig, get_config
 from src.tasks.common import (
@@ -122,7 +122,7 @@ async def run_zdm_draw_once() -> bool:
     ) as push_manager:
         for idx, cookie_str in enumerate(effective):
             try:
-                ok, msg = await asyncio.to_thread(
+                ok, msg = await run_sync_guarded(
                     _run_zdm_draw_sync, cookie_str, DEFAULT_ACTIVE_IDS
                 )
             except Exception as e:

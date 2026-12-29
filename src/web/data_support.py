@@ -2,9 +2,10 @@
 
 import json
 import re
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 from src.core.paths import WEIBO_IMG_DIR
+from src.services.avatars import avatar_url
 
 # 平台配置：table_name, primary_key, filter_query_param
 PLATFORM_CONFIG = {
@@ -192,26 +193,10 @@ def _weibo_thumb_url(image_url: str) -> str:
 
 
 def _weibo_avatar_url(username: object) -> str:
-    # Match the collector's existing directory names without importing the monitor.
-    directory = re.sub(r'[\\/:*?"<>|]', "_", str(username or "unknown_user")).strip()
-    directory = directory or "unknown_user"
-    if directory in {".", ".."}:
-        return ""
-    try:
-        root = WEIBO_IMG_DIR.resolve()
-        for filename in ("profile_image.jpg", "avatar_large.jpg", "avatar_hd.jpg"):
-            candidate = (root / directory / filename).resolve()
-            if not candidate.is_relative_to(root):
-                continue
-            if candidate.is_file() and candidate.stat().st_size > 0:
-                return f"/weibo_img/{quote(directory, safe='')}/{filename}"
-    except (OSError, RuntimeError, ValueError):
-        # Missing or unreadable media must not prevent loading monitoring data.
-        return ""
-    return ""
+    return avatar_url(WEIBO_IMG_DIR, username)
 
 
-def _weibo_row_to_item(row: tuple) -> dict:
+def _weibo_row_to_item(row: tuple, *, cached: bool = False) -> dict:
     mid = row[7] if len(row) > 7 else ""
     images = _parse_weibo_images(row[8] if len(row) > 8 else None)
     retweeted_status = _parse_weibo_retweeted_status(row[9] if len(row) > 9 else None)
@@ -221,7 +206,7 @@ def _weibo_row_to_item(row: tuple) -> dict:
     return {
         "UID": row[0],
         "用户名": row[1],
-        "avatar_url": _weibo_avatar_url(row[1]),
+        "avatar_url": avatar_url(WEIBO_IMG_DIR, row[1], cached=cached),
         "认证信息": row[2],
         "简介": row[3],
         "粉丝数": row[4],

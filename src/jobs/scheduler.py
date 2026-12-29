@@ -8,12 +8,14 @@ import sys
 import threading
 from collections.abc import Callable
 
+from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_MAX_INSTANCES, EVENT_JOB_MISSED
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.schedulers.base import SchedulerNotRunningError
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from src.core.runtime import arm_shutdown_watchdog
+from src.observability import metrics
 from src.settings.config import AppConfig, get_config
 
 # 控制台日志分隔符：在「任务源」日志（监控/定时任务/主流程）与上一组推送之间插入，提升阅读体验
@@ -99,6 +101,15 @@ class TaskGroupFormatter(logging.Formatter):
         return base_fmt
 
 
+def _scheduler_event(event):
+    name = {
+        EVENT_JOB_MISSED: "misfire",
+        EVENT_JOB_ERROR: "submission_error",
+        EVENT_JOB_MAX_INSTANCES: "submission_overlap",
+    }[event.code]
+    metrics.job_event(event.job_id, name)
+
+
 class TaskScheduler:
     """任务调度器 - 统一管理所有监控任务"""
 
@@ -110,7 +121,13 @@ class TaskScheduler:
             config: 应用配置，如果为None则自动加载
         """
         self.config = config or get_config()
-        self.scheduler = AsyncIOScheduler()
+        # 跟随宿主机本地业务日期，容器由 TZ 指定，热更新复用同一时区。
+        self.scheduler = AsyncIOScheduler(
+            job_defaults={"coalesce": True, "max_instances": 1, "misfire_grace_time": 1}
+        )
+        self.scheduler.add_listener(
+            _scheduler_event, EVENT_JOB_ERROR | EVENT_JOB_MAX_INSTANCES | EVENT_JOB_MISSED
+        )
         self.logger = logging.getLogger(self.__class__.__name__)
         self._shutdown_event = asyncio.Event()
         self._shutdown_signal_count = 0
@@ -166,7 +183,7 @@ class TaskScheduler:
 
         self.add_job(
             func,
-            trigger=IntervalTrigger(**trigger_kwargs),
+            trigger=IntervalTrigger(timezone=self.scheduler.timezone, **trigger_kwargs),
             job_id=job_id,
         )
 
@@ -195,6 +212,7 @@ class TaskScheduler:
         self.add_job(
             func,
             trigger=CronTrigger(
+                timezone=self.scheduler.timezone,
                 minute=minute,
                 hour=hour,
                 day=day,
@@ -236,7 +254,7 @@ class TaskScheduler:
             return None
 
         # 创建新的触发器
-        new_trigger = IntervalTrigger(**trigger_kwargs)
+        new_trigger = IntervalTrigger(timezone=self.scheduler.timezone, **trigger_kwargs)
 
         # 重复应用同一配置时保留下次执行时间，避免重试不断推迟任务。
         if (
@@ -316,6 +334,7 @@ class TaskScheduler:
 
         # 创建新的触发器
         new_trigger = CronTrigger(
+            timezone=self.scheduler.timezone,
             minute=new_minute,
             hour=new_hour,
             day=new_day,

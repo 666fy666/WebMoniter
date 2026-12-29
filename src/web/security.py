@@ -1,5 +1,6 @@
 """Authentication/CSRF dependencies and bounded request protection."""
 
+import asyncio
 import hmac
 from urllib.parse import urlsplit
 
@@ -13,7 +14,19 @@ def require_login(request: Request) -> str:
     session_id = request.session.get("session_id")
     if not check_login(session_id):
         raise HTTPException(401, "请先登录")
+    request.state.verified_session = session_id
     return session_id
+
+
+async def authenticated(request: Request, verify) -> bool:
+    """v1 已通过 Depends 的请求复用本次认证，独立调用仍校验会话。"""
+    session_id = request.session.get("session_id")
+    if (
+        session_id
+        and getattr(getattr(request, "state", None), "verified_session", None) == session_id
+    ):
+        return True
+    return await asyncio.to_thread(verify, session_id)
 
 
 class RequestSecurityMiddleware:

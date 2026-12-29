@@ -90,7 +90,7 @@ async def test_login_rate_limit_is_bounded(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("initial_password", [None, "", "123", "custom-password"])
-def test_initial_password_defaults_and_optional_override(tmp_path, monkeypatch, initial_password):
+def test_random_initial_password_and_optional_override(tmp_path, monkeypatch, initial_password):
     monkeypatch.setattr(auth, "AUTH_FILE", tmp_path / "auth.json")
     monkeypatch.delenv("WEBMONITER_ADMIN_USERNAME", raising=False)
     if initial_password is None:
@@ -99,7 +99,15 @@ def test_initial_password_defaults_and_optional_override(tmp_path, monkeypatch, 
         monkeypatch.setenv("WEBMONITER_ADMIN_PASSWORD", initial_password)
     credentials = auth.load_auth()
     assert credentials["username"] == "admin"
-    assert auth.verify_password(initial_password or "123", credentials["password_hash"])
+    bootstrap = tmp_path / "initial_password.txt"
+    if initial_password:
+        assert not bootstrap.exists()
+        assert auth.verify_password(initial_password, credentials["password_hash"])
+    else:
+        generated = bootstrap.read_text().strip()
+        assert len(generated) >= 32
+        assert not auth.verify_password("123", credentials["password_hash"])
+        assert auth.verify_password(generated, credentials["password_hash"])
     monkeypatch.setenv("WEBMONITER_ADMIN_PASSWORD", "different-password")
     assert auth.load_auth() == credentials
 
@@ -144,3 +152,78 @@ async def test_overview_delta_and_restart_cache(tmp_path, monkeypatch):
         assert (await v1.tasks(request, "expired"))["reset"]
     finally:
         await service.stop()
+
+
+@pytest.mark.asyncio
+async def test_single_auth_read_and_private_media(tmp_path, monkeypatch):
+    import threading
+
+    from src.web import app as module
+
+    monkeypatch.setattr(module, "WEIBO_IMG_DIR", tmp_path / "weibo")
+    monkeypatch.setattr(auth, "AUTH_FILE", tmp_path / "auth.json")
+    monkeypatch.setattr(auth, "WEB_SESSION_FILE", tmp_path / "sessions.json")
+    monkeypatch.setenv("WEBMONITER_PRIVATE_MEDIA", "1")
+    monkeypatch.delenv("WEBMONITER_ADMIN_PASSWORD", raising=False)
+    monkeypatch.delenv("WEBMONITER_ADMIN_USERNAME", raising=False)
+    v1._attempts.clear()
+    app = create_web_app()
+    (module.WEIBO_IMG_DIR / "avatar.jpg").write_bytes(b"image")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        assert (await client.get("/api/v1/metrics")).status_code == 401
+        assert (await client.get("/weibo_img/avatar.jpg")).status_code == 401
+        auth.load_auth()
+        path = tmp_path / "initial_password.txt"
+        password = path.read_text().strip()
+        csrf = (await client.get("/api/v1/session")).json()["csrf_token"]
+        login = await client.post(
+            "/api/v1/login",
+            headers={"X-CSRF-Token": csrf},
+            json={"username": "admin", "password": password},
+        )
+        assert login.status_code == 200
+        media = await client.get("/weibo_img/avatar.jpg")
+        assert media.content == b"image" and media.headers["cache-control"] == "private, no-store"
+        reads = []
+        original = auth._load_session_records_locked
+
+        def load(*args, **kwargs):
+            reads.append(threading.current_thread())
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(auth, "_load_session_records_locked", load)
+        for endpoint in ("data/invalid", "database/status", "metrics", "session"):
+            reads.clear()
+            response = await client.get("/api/v1/" + endpoint)
+            assert response.status_code == (400 if endpoint == "data/invalid" else 200)
+            assert len(reads) == 1 and reads[0] != threading.current_thread()
+
+        changed = await client.post(
+            "/api/v1/password",
+            headers={"X-CSRF-Token": login.json()["csrf_token"]},
+            json={"old_password": password, "new_password": "new-local-test-password"},
+        )
+        assert changed.status_code == 200 and not path.exists()
+
+
+def test_typed_overview_does_not_emit_missing_runs():
+    payload = {"tasks": [], "version": "abc", "reset": False, "metrics": {}}
+    assert v1.OverviewResponse.model_validate(payload).model_dump(exclude_unset=True) == payload
+    schema = create_web_app().openapi()
+    assert set(schema["components"]["schemas"]["RunRecord"]["properties"]) == {
+        "run_id",
+        "job_id",
+        "source",
+        "status",
+        "created_at",
+        "started_at",
+        "finished_at",
+        "message",
+        "total",
+        "succeeded",
+        "failed",
+        "skipped",
+        "duration_ms",
+    }

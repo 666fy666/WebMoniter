@@ -2,9 +2,11 @@
 
 import asyncio
 import logging
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import Context
 from pathlib import Path
+from threading import Lock
 
 from PIL import Image
 
@@ -22,7 +24,21 @@ async def media_io(func, *args):
         raise
 
 
+_usage_lock = Lock()
+_usage_snapshot: tuple[Path, float, int] | None = None
+
+
+def sampled_directory_bytes(root: Path) -> int:
+    # 监控展示可以复用近期配额扫描，写入限额始终以实际扫描为准。
+    with _usage_lock:
+        snapshot = _usage_snapshot
+        if snapshot and snapshot[0] == root and time.monotonic() - snapshot[1] < 300:
+            return snapshot[2]
+    return directory_bytes(root)
+
+
 def directory_bytes(root: Path) -> int:
+    global _usage_snapshot
     total = 0
     for path in root.rglob("*"):
         try:
@@ -30,6 +46,8 @@ def directory_bytes(root: Path) -> int:
                 total += path.stat().st_size
         except FileNotFoundError:
             continue
+    with _usage_lock:
+        _usage_snapshot = (root, time.monotonic(), total)
     return total
 
 

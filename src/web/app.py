@@ -1,5 +1,6 @@
 """FastAPI application assembly for the Web UI and API."""
 
+import asyncio
 import os
 import secrets
 from contextlib import asynccontextmanager
@@ -39,23 +40,29 @@ def _get_or_create_session_secret() -> str:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    import asyncio
-
+    from src.jobs.log_manager import LogManager, maintain_log_budget
     from src.web.auth import load_auth
 
-    await asyncio.to_thread(load_auth)
+    if not app.state.full_runtime:
+        await asyncio.to_thread(load_auth)
     service = get_execution_service()
     await service.start()
-    discover_and_import()
     from src.observability.metrics import sample_resources
 
-    sampler = asyncio.create_task(sample_resources(), name="resource-sampler")
+    background = []
     try:
+        discover_and_import()
+        background.append(asyncio.create_task(sample_resources(), name="resource-sampler"))
+        background.append(
+            asyncio.create_task(maintain_log_budget(LogManager().log_dir), name="log-budget")
+        )
         yield
     finally:
-        sampler.cancel()
-        await asyncio.gather(sampler, return_exceptions=True)
-        await service.stop()
+        for task in background:
+            task.cancel()
+        await asyncio.gather(*background, return_exceptions=True)
+        if not app.state.full_runtime:
+            await service.stop()
 
 
 FRONTEND_DIST_DIR = Path(__file__).resolve().parents[2] / "frontend" / "dist"
@@ -65,8 +72,10 @@ def create_web_app() -> FastAPI:
     """Create and configure the FastAPI application."""
     app = FastAPI(title="Web任务系统", description="Web任务系统管理界面", lifespan=lifespan)
     app.add_middleware(WebGZipMiddleware, minimum_size=1024, compresslevel=5)
-    app.add_middleware(WebPerformanceMiddleware)
+    app.state.full_runtime = False
+    app.state.runtime_ready = False
     app.add_middleware(RequestSecurityMiddleware)
+    app.add_middleware(WebPerformanceMiddleware)
     app.add_middleware(
         SessionMiddleware,
         secret_key=_get_or_create_session_secret(),
@@ -86,6 +95,7 @@ def create_web_app() -> FastAPI:
         "/weibo_img",
         CachedStaticFiles(
             directory=str(WEIBO_IMG_DIR),
+            private=os.getenv("WEBMONITER_PRIVATE_MEDIA") == "1",
             short_cache_paths=(
                 "profile_image.jpg",
                 "avatar_large.jpg",
@@ -139,16 +149,24 @@ def create_web_app() -> FastAPI:
     @app.get("/health/ready")
     async def ready():
         try:
-            import asyncio
+            from apscheduler.schedulers.base import STATE_RUNNING
 
-            from src.storage.database import _ensure_shared_connection
+            from src.storage.database import AsyncDatabase
 
             async def check():
+                if app.state.full_runtime:
+                    scheduler = getattr(app.state, "scheduler", None)
+                    if (
+                        not app.state.runtime_ready
+                        or scheduler is None
+                        or scheduler.shutdown_requested
+                        or scheduler.scheduler.state != STATE_RUNNING
+                    ):
+                        return False
                 if not await get_execution_service().healthy():
                     return False
-                connection = await _ensure_shared_connection()
-                await connection.execute("SELECT 1")
-                return True
+                async with AsyncDatabase() as db:
+                    return bool(await db.execute_query("SELECT 1"))
 
             healthy = await asyncio.wait_for(check(), timeout=2)
         except Exception:

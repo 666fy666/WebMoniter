@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { api, send, type Session } from '../api'
+import { ApiError, send, type Session } from '../api'
 import { useSession } from '../stores'
 import Icon from '../components/Icon.vue'
 const username = ref('admin'),
@@ -14,10 +14,19 @@ async function login() {
   error.value = ''
   busy.value = true
   try {
-    await api('/session')
-    const result = await send<Session>('/login', {
-      username: username.value,
-      password: password.value,
+    await session.ensureSession()
+    const submit = () =>
+      send<Session>('/login', {
+        username: username.value,
+        password: password.value,
+      })
+    const result = await submit().catch(async (e) => {
+      // 仅在登录请求被 CSRF 中间件明确拒绝时重取令牌并重试一次。
+      if (!(e instanceof ApiError) || e.status !== 403 || e.message !== '请求校验失败，请刷新页面')
+        throw e
+      session.invalidate()
+      await session.ensureSession()
+      return submit()
     })
     session.authenticated = result.authenticated
     password.value = ''

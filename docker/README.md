@@ -12,7 +12,7 @@ bash install.sh docker
 
 Ubuntu 22.04/24.04/26.04 缺少 Docker 时，脚本自动安装官方 Engine 与 Compose（需要 root 或 sudo）；其他系统请先准备 Docker 与 Compose。已有 Compose 时可用 `docker compose up -d --pull always --wait --wait-timeout 180` 代替脚本。默认后台运行 full 镜像，配置自动初始化，不需要手动复制 `config.yml`。
 
-本机打开 <http://127.0.0.1:8866>，服务器部署打开 `http://服务器IP:8866`。当前映射 `0.0.0.0:8866:8866`，远程访问需放行防火墙和云安全组中的 TCP 8866。首次账号 `admin`、密码 `123`，对外开放前修改密码，并在配置页启用需要的任务。只通过 SSH 或宿主机反代访问时，将映射改为 `127.0.0.1:8866:8866` 并重新执行 `up`；SSH 访问在自己的电脑运行 `ssh -N -L 8866:127.0.0.1:8866 用户名@服务器地址` 后打开本机地址。长期访问见 [HTTPS](../docs/DEPLOYMENT.md#https)。
+本机打开 <http://127.0.0.1:8866>。默认仅发布到本机。首次登录用户名为 `admin`，未指定初始密码时，使用部署主机 `data/initial_password.txt` 中的随机密码，改密后文件自动删除。已有账户沿用原密码。远程访问请使用 [HTTPS 或 SSH 隧道](../docs/DEPLOYMENT.md#https)。升级前需保留内网直连的用户请在 `.env` 显式指定 `WEBMONITER_BIND_IP` 并限制防火墙来源。
 
 ## 镜像选择
 

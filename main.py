@@ -16,6 +16,7 @@ from src.core.runtime import run_async_app
 CONFIG_FILE = "config.yml"
 CONFIG_POLL_INTERVAL_SEC = 5
 SHUTDOWN_STEP_TIMEOUT_SEC = 5.0
+SHUTDOWN_TOTAL_SEC = 20.0
 
 
 async def _shutdown_step(name: str, awaitable, logger: logging.Logger) -> None:
@@ -37,10 +38,25 @@ async def _stop_config_watcher(
     await _shutdown_step("配置监控器", watcher.stop(), logger)
 
 
+async def _supervise(scheduler, web_task: asyncio.Task) -> None:
+    scheduling = asyncio.create_task(scheduler.run_forever(), name="scheduler")
+    try:
+        done, _ = await asyncio.wait((scheduling, web_task), return_when=asyncio.FIRST_COMPLETED)
+        if web_task in done:
+            await web_task
+            raise RuntimeError("Web服务器意外退出")
+        await scheduling
+    finally:
+        if not scheduling.done():
+            scheduling.cancel()
+            await asyncio.gather(scheduling, return_exceptions=True)
+
+
 async def main() -> None:
     """启动顺序：日志 → Web → 业务配置与调度 → 配置热监视 → 阻塞至收到退出信号。"""
     from src.core.http import close_http, start_http
     from src.core.paths import CONFIG_YAML_FILE, resolve_config_sample_path
+    from src.jobs.execution import get_execution_service
     from src.jobs.lifecycle import (
         attach_uvicorn_noise_filter,
         build_uvicorn_server,
@@ -82,16 +98,22 @@ async def main() -> None:
 
     await asyncio.to_thread(load_auth)
     web_app = create_web_app()
+    web_app.state.full_runtime = True
+    web_app.state.runtime_ready = False
     attach_uvicorn_noise_filter()
     server = build_uvicorn_server(web_app)
+    setup_main_file_logging()
     web_task = start_uvicorn_background(server, logger)
     logger.info("Web: http://%s:%s", server.config.host, server.config.port)
-
-    setup_main_file_logging()
 
     config_watcher: ConfigWatcher | None = None
     web_warmup_task: asyncio.Task | None = None
     try:
+        while not server.started:
+            if web_task.done():
+                await web_task
+                raise RuntimeError("Web服务器未完成启动")
+            await asyncio.sleep(0.01)
         start_http()
         await cookie_cache.reset_all()
         await reconfigure_database(config)
@@ -125,27 +147,32 @@ async def main() -> None:
         await config_watcher.start()
         use_published_config(True)
         web_warmup_task = asyncio.create_task(warmup_web_resources(), name="web-resource-warmup")
-        try:
-            await scheduler.run_forever()
-        finally:
-            # run_forever 正常/异常退出时先停热重载，避免关闭过程中仍触发回调
-            await _stop_config_watcher(config_watcher, logger)
-            config_watcher = None
+        web_app.state.runtime_ready = True
+        await _supervise(scheduler, web_task)
     except KeyboardInterrupt:
         logger.info("正在关闭...")
     except Exception as e:
         logger.error("程序运行出错: %s", e)
         raise
     finally:
-        await _shutdown_step("Web资源预热", stop_web_warmup(web_warmup_task), logger)
-        # start() 之后、进入 run_forever 之前若失败，此处仍会 stop 已启动的 watcher
-        await _stop_config_watcher(config_watcher, logger)
-        await _shutdown_step("Web服务器", shutdown_web_server(server, web_task), logger)
-        await _shutdown_step("媒体补偿", retries.stop(), logger)
-        await _shutdown_step("通知投递", stop_delivery(), logger)
-        await _shutdown_step("HTTP 会话", close_http(), logger)
-        use_published_config(False)
-        await _shutdown_step("数据库连接", close_shared_connection(), logger)
+        web_app.state.runtime_ready = False
+        service = get_execution_service()
+        service.accepting = False
+        server.should_exit = True
+        try:
+            async with asyncio.timeout(SHUTDOWN_TOTAL_SEC):
+                await _stop_config_watcher(config_watcher, logger)
+                await _shutdown_step("Web资源预热", stop_web_warmup(web_warmup_task), logger)
+                await _shutdown_step("Web服务器", shutdown_web_server(server, web_task), logger)
+                await _shutdown_step("执行队列", service.stop(), logger)
+                await _shutdown_step("媒体补偿", retries.stop(), logger)
+                await _shutdown_step("通知投递", stop_delivery(), logger)
+                await _shutdown_step("HTTP 会话", close_http(), logger)
+        except TimeoutError:
+            logger.error("关闭已超过总时间预算")
+        finally:
+            use_published_config(False)
+            await _shutdown_step("数据库连接", close_shared_connection(), logger)
 
 
 if __name__ == "__main__":

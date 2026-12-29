@@ -10,7 +10,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import random
@@ -28,6 +27,7 @@ from src.core.weibo_http import (
     extract_weibo_login_uid,
 )
 from src.jobs.registry import register_task
+from src.jobs.sync_work import run_sync_guarded
 from src.jobs.task_outcome import TASK_FAILED, TASK_SUCCESS
 from src.push_channel.manager import UnifiedPushManager, build_push_manager
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours, parse_checkin_time
@@ -126,7 +126,7 @@ def _run_weibo_chaohua_sign_sync(
     cookie: str,
 ) -> tuple[bool, str, int, int, int, int]:
     """
-    在同步上下文中执行微博超话签到（供 asyncio.to_thread 调用）。
+    在同步上下文中执行微博超话签到（供 run_sync_guarded 调用）。
 
     Args:
         cookie: 微博 Cookie 字符串。
@@ -398,7 +398,7 @@ async def run_weibo_chaohua_checkin_once() -> bool:
                     already_signed_count,
                     fail_count,
                     total,
-                ) = await asyncio.to_thread(_run_weibo_chaohua_sign_sync, cookie_str)
+                ) = await run_sync_guarded(_run_weibo_chaohua_sign_sync, cookie_str)
             except Exception as e:
                 logger.error("微博超话签到：第 %d 个账号执行异常: %s", idx + 1, e, exc_info=True)
                 await _send_weibo_chaohua_push(
@@ -429,7 +429,7 @@ async def run_weibo_chaohua_checkin_once() -> bool:
                             already_signed_count,
                             fail_count,
                             total,
-                        ) = await asyncio.to_thread(_run_weibo_chaohua_sign_sync, recovered_cookie)
+                        ) = await run_sync_guarded(_run_weibo_chaohua_sign_sync, recovered_cookie)
                     except Exception as e:
                         success = False
                         user_info_or_err = f"恢复后重试异常：{e}"

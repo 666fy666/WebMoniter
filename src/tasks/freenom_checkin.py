@@ -8,12 +8,11 @@
 本任务改造点：
 - 改为从 config.yml 中读取多账号配置 freenom.accounts
 - 接入统一推送与免打扰逻辑
-- 使用 asyncio.to_thread 运行同步 requests 逻辑
+- 使用 run_sync_guarded 运行同步 requests 逻辑
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 import time
@@ -23,6 +22,7 @@ from typing import Any
 import requests
 
 from src.jobs.registry import register_task
+from src.jobs.sync_work import run_sync_guarded
 from src.jobs.task_outcome import TASK_FAILED, TASK_SUCCESS
 from src.push_channel.manager import UnifiedPushManager, build_push_manager
 from src.settings.config import AppConfig, get_config, is_in_quiet_hours, parse_checkin_time
@@ -80,7 +80,7 @@ class FreenomTaskConfig:
 
 
 def _renew_for_account(email: str, password: str) -> dict[str, Any]:
-    """对单个 Freenom 账户执行续期逻辑（同步，供 asyncio.to_thread 调用）。"""
+    """对单个 Freenom 账户执行续期逻辑（同步，供 run_sync_guarded 调用）。"""
     sess = requests.Session()
     sess.headers.update(
         {
@@ -197,7 +197,7 @@ async def run_freenom_checkin_once() -> bool:
             masked = acc.email
             logger.info("Freenom 续期：开始处理第 %d 个账号（%s）", idx, masked)
             try:
-                result = await asyncio.to_thread(_renew_for_account, acc.email, acc.password)
+                result = await run_sync_guarded(_renew_for_account, acc.email, acc.password)
             except Exception as exc:  # pragma: no cover - 防御性
                 logger.exception("Freenom 续期：账号 %s 处理异常：%s", masked, exc)
                 all_lines.append(f"账号 {masked}：执行异常：{exc}")

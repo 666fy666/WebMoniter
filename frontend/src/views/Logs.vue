@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, type Task } from '../api'
 import { usePolling } from '../composables'
@@ -28,12 +28,10 @@ watch([task, search], () => {
   if (viewport.value) viewport.value.scrollTop = 0
   top.value = 0
 })
-let generation = 0
-let pendingRefresh = false
-const { error, loading, refresh } = usePolling(async (signal) => {
+const { error, loading, replaceRequest } = usePolling(async (signal) => {
   if (paused.value) return
-  const current = generation
   if (!tasks.value.length) tasks.value = (await api<{ tasks: Task[] }>('/tasks', { signal })).tasks
+  if (signal.aborted) return
   const query = new URLSearchParams({ lines: '500' })
   if (task.value) query.set('task', task.value)
   if (cursor.value) query.set('cursor', cursor.value)
@@ -41,32 +39,17 @@ const { error, loading, refresh } = usePolling(async (signal) => {
     `/logs?${query}`,
     { signal },
   )
-  if (current !== generation) return
+  if (signal.aborted || paused.value) return
   cursor.value = data.cursor
   if (data.reset || data.lines.length)
     lines.value = [...(data.reset ? [] : lines.value), ...data.lines].slice(-2000)
 }, 3000)
-function requestRefresh() {
-  error.value = ''
-  pendingRefresh = loading.value
-  if (!pendingRefresh) void refresh()
-}
 watch(task, () => {
-  generation++
   cursor.value = null
   lines.value = []
-  requestRefresh()
+  void replaceRequest()
 })
-watch(paused, (value) => {
-  if (!value) requestRefresh()
-})
-watch(loading, (busy) => {
-  if (!busy && pendingRefresh) {
-    pendingRefresh = false
-    error.value = ''
-    void nextTick(refresh)
-  }
-})
+watch(paused, () => void replaceRequest())
 </script>
 <template>
   <section>
