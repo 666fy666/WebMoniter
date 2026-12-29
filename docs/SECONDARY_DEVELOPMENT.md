@@ -13,6 +13,7 @@ uv venv --python 3.11
 uv sync --locked --extra dev --extra rainyun
 uv run ruff check .
 uv run pytest -q
+uv run python -m scripts.performance_regression
 npm ci --prefix frontend
 npm run test --prefix frontend
 npm run build --prefix frontend
@@ -50,7 +51,7 @@ from src.jobs.task_outcome import TASK_FAILED, TASK_SUCCESS
 from src.settings.config import get_config, parse_checkin_time
 
 async def run_demo_task_once() -> bool:
-    config = get_config(reload=True)
+    config = get_config()
     plug = config.plugins.get("demo_task") or {}
     if not plug.get("enable", False):
         return TASK_FAILED
@@ -110,7 +111,9 @@ Web「立即运行」使用 `original_run_func`，绕过当天跳过检查；业
 5. 调用 `register_monitor()`，在 `MONITOR_SPECS` 登记对应 `TaskSpec`；触发参数函数返回 `{"seconds": ...}`。
 6. 若目标删除需同步清理存储，维护 `src/settings/db_sync.py` 的规则；若需 Web 数据展示，维护 `src/web/data_support.py` 的平台 SQL、主键和行转换，并更新 `frontend/src/views/Data.vue` 的平台展示。
 
-监控入口允许返回 `None`，与必须返回布尔结果的定时任务区分。
+监控入口应返回 `await monitor.run()` 的结果。使用 `run_targets` 时，单目标成功或确认无变化返回 `True`，失败返回 `False` 或抛出异常。无目标返回 `TASK_SKIPPED`。执行器将缺失返回值视为失败。
+
+每个独立快照变化使用 `@snapshot` 装饰目标处理函数，先调用一次 `await self.save_snapshot(sql, params)`，然后调用 `await self.send_push_news(...)`。配置渠道时，包装器收集消息并在处理函数正常结束后提交快照与通知。不能在提交前直接调用外部推送。富文本以结构化数据保存。新增平台按稳定动态 ID 提供 `event_key`，直播事件可使用默认标识。
 
 ## 持久化与兼容迁移
 

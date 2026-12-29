@@ -19,14 +19,17 @@
 
 | 方法 | 地址 | 说明 |
 |---|---|---|
-| GET | `/tasks` | `{tasks: [...]}`，含启用、可用、最近运行、下次执行时间 |
+| GET | `/tasks?version=…` | 返回 `version`、`reset`、`tasks`，含启用、可用、最近运行、下次执行时间 |
+| GET | `/overview?version=…` | 同一任务增量协议，附带 `metrics`，版本变化时返回最近 8 条 `runs` |
 | POST | `/tasks/{job_id}/runs` | `202 {run_id, duplicate}`；立即入队 |
 | GET | `/runs?limit=50` | 最近记录，最大 200 |
 | GET | `/runs/{run_id}` | 指定运行状态和摘要 |
 
+不传版本、版本已过期或服务重启时，`reset=true`，客户端应替换整个列表。其余情况按 `job_id` 合并返回的任务，空数组表示保持原状态。服务只在内存中保留最近 12 个版本。概览的分位数使用最近 1,024 次采样，计数从本进程启动时累计，无采样时显示空值。
+
 同一任务已有排队或执行实例时，提交返回已有 `run_id`。队列满返回 503 与 `Retry-After`，不存在的任务返回 404。所有手动、定时和启动入口共用队列；手动触发可绕过“今日已完成”，但不会绕过禁用配置。
 
-运行状态：`queued`、`running`、`success`、`partial`、`failed`、`skipped`、`timeout`、`interrupted`。记录包含 `run_id`、`job_id`、`source`、`created_at`、`started_at`、`finished_at`、`message`。时间戳单位秒。状态更新时清理最近 10,000 条之外的终态记录，排队与运行记录始终保留；因此不是严格的总行数上限。重启时未完成任务标为中断，不自动重放外部操作。
+运行状态：`queued`、`running`、`success`、`partial`、`failed`、`skipped`、`timeout`、`interrupted`。记录包含 `run_id`、`job_id`、`source`、`created_at`、`started_at`、`finished_at`、`message`。时间戳单位秒。`duration_ms` 为执行毫秒数，监控目标计数由 `total`、`succeeded`、`failed` 和 `skipped` 表示。服务启动时及每完成 100 个任务后，清理最近 10,000 条之外的终态记录，排队与运行记录始终保留；因此不是严格的总行数上限。重启时未完成任务标为中断，不自动重放外部操作。
 
 ## 配置
 
