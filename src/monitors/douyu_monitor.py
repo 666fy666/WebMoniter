@@ -124,7 +124,8 @@ class DouyuMonitor(BaseMonitor):
                 self.logger.info(f"新录入主播: {data['name']}（首次创建数据库，跳过推送）")
             else:
                 self.logger.info(f"新录入主播: {data['name']}")
-                await self.push_notification(data, 1)
+                if data["is_live"] == "1":
+                    await self.push_notification(data, 1)
         return True
 
     async def push_notification(self, data: dict, res: int):

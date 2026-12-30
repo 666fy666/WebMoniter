@@ -316,12 +316,6 @@ class WeiboNotification:
             await self.send_push_news(
                 title=self._build_push_title(data, diff, notification_reason),
                 description=description,
-                description_func=lambda channel: self._build_description_for_channel(
-                    channel,
-                    data,
-                    diff=diff,
-                    notification_reason=notification_reason,
-                ),
                 picurl=cover_pic_url
                 or "https://cn.bing.com/th?id=OHR.DubrovnikHarbor_ZH-CN8590217905_1920x1080.jpg",
                 to_url=f"https://m.weibo.cn/detail/{data['mid']}",

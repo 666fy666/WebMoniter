@@ -6,6 +6,8 @@
 
 在 [Bark](https://apps.apple.com/cn/app/id1403753865) 查看设备 Key。`server_url` 默认使用公共服务，自建时改为自己的服务地址。
 
+默认按任务 ID 分组，例如微博动态为 `weibo_monitor`，微博 Cookie 刷新为 `weibo_cookie_refresh`，天气为 `weather_push`。后台投递和重试沿用原监控任务的分组。消息历史保留时间设为 24 小时。更新后可在下一条新消息到达时检查分组，已送达的消息不会重新归组。
+
 ```yaml
 push_channel:
   - name: Bark

@@ -1,21 +1,29 @@
 """推送通道注册一致性测试。"""
 
 import inspect
+import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from aiohttp import ClientResponseError
 
+from src.jobs.log_manager import _current_job_id
+from src.jobs.metadata import MONITOR_SPECS
 from src.push_channel import _channel_type_to_class, get_push_channel
 from src.push_channel._push_channel import PushChannel
 from src.push_channel.dingtalk_bot import DingtalkBot
 from src.push_channel.email import Email
 from src.push_channel.gotify import Gotify
 from src.push_channel.pushplus import PushPlus
+from src.push_channel.rich_text import RichTextBuilder
 from src.push_channel.server_chan_3 import ServerChan3
 from src.push_channel.server_chan_turbo import ServerChanTurbo
 from src.push_channel.telegram_bot import TelegramBot
 from src.push_channel.wxpusher import WxPusher
+from src.services import notifications
+from src.storage import database
+from src.storage.mysql_backend import NOTIFY_INSERT
 
 
 def test_push_channel_types_count() -> None:
@@ -81,6 +89,113 @@ class _FakeSession:
     def post(self, url: str, **kwargs):
         self.calls.append((url, kwargs))
         return self.response
+
+
+@pytest.mark.asyncio
+async def test_bark_outbox_groups_survive_concurrent_delivery_and_retry(tmp_path, monkeypatch):
+    session = _FakeSession(_FakeResponse({"code": 500}))
+    monkeypatch.setattr("src.push_channel.manager.anonymous_session", lambda _: (session, False))
+    monkeypatch.setattr(database, "_ensure_hybrid_runtime", AsyncMock())
+    db = database.AsyncDatabase()
+    db.db_path = tmp_path / "outbox.db"
+    db._use_shared = False
+    dest = {"type": "bark", "name": "test", "key": "dummy"}
+    config = SimpleNamespace(push_channel_list=[dest])
+    cases = [(spec.config_section, {}, spec.job_id) for spec in MONITOR_SPECS]
+    cases.extend(
+        [
+            ("weibo", {"query_task_config": {"name": "青龙"}}, "青龙"),
+            ("huya", {"bark_group": "直播", "query_task_config": {"name": "青龙"}}, "直播"),
+        ]
+    )
+    expected = {}
+    async with db:
+        for platform, extra, group in cases:
+            url = f"https://example.test/{len(expected)}"
+            expected[url] = group
+            change = notifications.Change(platform, "target", [dest])
+            change.enqueue(dict(title="动态", description="正文", to_url=url, extend_data=extra))
+            assert await db.execute_insert(NOTIFY_INSERT, change.events[0])
+
+        for code in (500, 200):
+            session.response.payload = {"code": code}
+            session.calls.clear()
+            await notifications.drain(db, config)
+            payloads = [kwargs["json"] for _, kwargs in session.calls]
+            assert len(payloads) == len(expected)
+            assert {p["url"]: p.get("group") for p in payloads} == expected
+            if code == 500:
+                assert await db.execute_update("UPDATE notification_outbox SET due=0")
+        states = await db.execute_query("SELECT DISTINCT state,attempts FROM notification_outbox")
+        assert states == [("sent", 2)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("job_id", ["weather_push", "weibo_cookie_refresh"])
+async def test_bark_direct_group_uses_current_job(job_id):
+    session = _FakeSession(_FakeResponse({"code": 200}))
+    channel = get_push_channel({"type": "bark", "key": "dummy"}, session)
+    token = _current_job_id.set(job_id)
+    try:
+        await channel.push("标题", "正文")
+    finally:
+        _current_job_id.reset(token)
+    assert session.calls[0][1]["json"]["group"] == job_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("template", ["html", "markdown", "txt"])
+async def test_pushplus_matches_template_and_preserves_rich_text(template):
+    session = _FakeSession(_FakeResponse({"code": 200}))
+    channel = PushPlus({"template": template, "token": "dummy"}, session)
+    rich = RichTextBuilder().link("正文", "https://example.test/link").build()
+    await channel.push(
+        "<标题>",
+        rich.render(channel.rich_text_format),
+        jump_url="https://example.test/post",
+        extend_data={"_rich_text_format": channel.rich_text_format, "hide_visible_jump_url": True},
+    )
+    body = session.calls[0][1]["json"]["content"]
+    if template == "html":
+        assert "&lt;标题&gt;" in body and '<a href="https://example.test/link">正文</a>' in body
+    elif template == "markdown":
+        assert body == "[正文](https://example.test/link)\n\n[阅读全文](https://example.test/post)"
+    else:
+        assert body == "正文"
+
+
+@pytest.mark.asyncio
+async def test_telegram_plain_content_survives_markup_and_size_limits():
+    session = _FakeSession(_FakeResponse({"ok": True}))
+    channel = TelegramBot({"api_token": "dummy", "chat_id": "1"}, session)
+    await channel.push("A&B", "<原文> ` # " + "字" * 5000, "https://example.test")
+    body = json.loads(session.calls[0][1]["data"])
+    assert body["parse_mode"] == "HTML"
+    assert "<b>A&amp;B</b>" in body["text"]
+    assert "&lt;原文&gt; ` #" in body["text"]
+    assert len(channel._strip_html(body["text"])) <= 4096
+    caption = channel._build_rich_message("字" * 1050, "content", "https://example.test", 1024)
+    assert len(channel._strip_html(caption)) <= 1024
+
+
+@pytest.mark.asyncio
+async def test_html_channels_keep_plain_text_visible(monkeypatch):
+    session = _FakeSession(_FakeResponse({"success": True}))
+    channel = WxPusher({"app_token": "dummy", "uids": "1", "content_type": 2}, session)
+    await channel.push("A&B", "<正文>")
+    assert "&lt;正文&gt;" in session.calls[0][1]["json"]["content"]
+    smtp = AsyncMock()
+    monkeypatch.setattr("src.push_channel.email.aiosmtplib.SMTP", lambda **kwargs: smtp)
+    await Email(
+        {
+            "smtp_host": "example.test",
+            "sender_email": "from@example.test",
+            "sender_password": "dummy",
+            "receiver_email": "to@example.test",
+        }
+    ).push("title", "<正文>\n第二行")
+    message = smtp.send_message.await_args.args[0]
+    assert message.get_payload(0).get_payload(decode=True).decode() == "&lt;正文&gt;<br>第二行"
 
 
 @pytest.mark.asyncio

@@ -20,9 +20,9 @@ from collections import Counter
 import requests
 
 from src.jobs.registry import register_task
-from src.jobs.task_outcome import TASK_FAILED, TASK_SUCCESS
-from src.push_channel.manager import UnifiedPushManager, build_push_manager
-from src.settings.config import AppConfig, get_config, is_in_quiet_hours, parse_checkin_time
+from src.jobs.task_outcome import TASK_FAILED, TaskOutcome
+from src.settings.config import AppConfig, get_config, parse_checkin_time
+from src.tasks.common import send_scheduled_notice
 
 logger = logging.getLogger(__name__)
 
@@ -104,7 +104,7 @@ def _generate_cold_numbers(
     return reds, blue
 
 
-async def run_ssq_500w_notice_once() -> bool:
+async def run_ssq_500w_notice_once() -> TaskOutcome:
     """执行一次双色球开奖通知任务。"""
     app_cfg = get_config(reload=False)
     if not getattr(app_cfg, "ssq_500w_enable", False):
@@ -140,36 +140,19 @@ async def run_ssq_500w_notice_once() -> bool:
     for i in range(NUM_GENERATED):
         r, b = _generate_cold_numbers(r_hist, b_hist)
         rs = " ".join(f"{x:02d}" for x in r)
-        lines.append(f"机选第{i+1}注：{rs} + {b:02d}")
+        lines.append(f"机选第{i + 1}注：{rs} + {b:02d}")
 
     description = "\n".join(lines)
     logger.info("ssq_500w：生成通知内容完成")
 
-    import aiohttp
-
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
-        push: UnifiedPushManager | None = await build_push_manager(
-            app_cfg.push_channel_list,
-            session,
-            logger,
-            init_fail_prefix="双色球开奖通知：",
-            channel_names=getattr(app_cfg, "ssq_500w_push_channels", None) or None,
-        )
-        if push and not is_in_quiet_hours(app_cfg):
-            try:
-                await push.send_news(
-                    title=f"双色球开奖通知（第 {result['period']} 期）",
-                    description=description,
-                    to_url="https://www.zhcw.com/",
-                    picurl="",
-                    btntxt="查看详情",
-                )
-            except Exception as exc:  # pragma: no cover
-                logger.error("ssq_500w：推送失败：%s", exc, exc_info=True)
-            finally:
-                await push.close()
-
-    return TASK_SUCCESS
+    return await send_scheduled_notice(
+        app_cfg,
+        logger,
+        app_cfg.ssq_500w_push_channels,
+        title=f"双色球开奖通知（第 {result['period']} 期）",
+        content=description,
+        to_url="https://www.zhcw.com/",
+    )
 
 
 def _get_ssq_trigger_kwargs(config: AppConfig) -> dict:

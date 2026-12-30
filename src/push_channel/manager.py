@@ -58,6 +58,7 @@ async def build_push_manager(
 
     session, owned = anonymous_session("push")
     push_channels = []
+    init_errors = []
     for channel_config in push_channel_list:
         if channel_config.get("enable") is False:
             continue
@@ -82,6 +83,7 @@ async def build_push_manager(
         except Exception as e:  # noqa: BLE001
             # 保持日志信息风格可由调用方通过前缀控制
             logger.warning("%s推送通道 %s 初始化失败: %s", init_fail_prefix, name or "未知", e)
+            init_errors.append(f"{name or '未知'}: 初始化失败")
             if channel is not None:
                 try:
                     await channel.close()
@@ -95,14 +97,19 @@ async def build_push_manager(
             await session.close()
         return None
 
-    return UnifiedPushManager(push_channels, session, owned=owned)
+    return UnifiedPushManager(push_channels, session, owned=owned, init_errors=init_errors)
 
 
 class UnifiedPushManager:
     """统一的推送管理器 - 支持多种推送方式同时发送"""
 
     def __init__(
-        self, push_channels: list, session: ClientSession | None = None, *, owned: bool = False
+        self,
+        push_channels: list,
+        session: ClientSession | None = None,
+        *,
+        owned: bool = False,
+        init_errors: list[str] | None = None,
     ):
         """
         初始化推送管理器
@@ -114,6 +121,7 @@ class UnifiedPushManager:
         self.push_channels = push_channels
         self.session = session
         self.owned = owned
+        self._init_errors = init_errors or []
         self.logger = logging.getLogger(self.__class__.__name__)
 
     def _ensure_content_within_limit(
@@ -237,7 +245,7 @@ class UnifiedPushManager:
             包含所有推送结果的字典
         """
         results = {}
-        errors = []
+        errors = self._init_errors.copy()
         styled_title = style_push_title(title)
 
         if not self.push_channels:
@@ -278,13 +286,15 @@ class UnifiedPushManager:
             task_results = await asyncio.gather(*tasks, return_exceptions=True)
             for i, result in enumerate(task_results):
                 channel_name = channel_names[i]
-                if isinstance(result, Exception):
+                if isinstance(result, asyncio.CancelledError):
+                    errors.append(f"{channel_name}: 推送已取消")
+                elif isinstance(result, Exception):
                     errors.append(f"{channel_name}: {result}")
                 else:
                     results[channel_name] = result
 
         if errors:
-            total = len(self.push_channels)
+            total = len(self.push_channels) + len(self._init_errors)
             failed = len(errors)
             summary = "; ".join(errors)
             if failed == total:

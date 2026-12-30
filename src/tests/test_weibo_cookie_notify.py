@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from src.core.weibo_cookie_state import SubObservation
 from src.monitors.base import CookieExpiredError
+from src.monitors.huya_monitor import HuyaMonitor
 from src.monitors.weibo_monitor import WeiboMonitor
 from src.settings.config import AppConfig
 from src.storage.cookie_cache import CookieCache, get_cookie_cache
@@ -33,6 +35,7 @@ def _capture_notify(monkeypatch) -> list[dict]:
 
     async def fake_send(config, *, title, description, push=None):
         sent.append({"title": title, "description": description, "push": push})
+        return True
 
     monkeypatch.setattr(notify, "send_weibo_cookie_status_notification", fake_send)
     return sent
@@ -218,6 +221,8 @@ async def test_monitor_cycle_deduplicates_recovery_and_cooldown_logs(
         )
     )
     calls = {"count": 0}
+    monitor.push = AsyncMock()
+    monitor.push.send_news.return_value = {"results": {"ops": True}, "errors": []}
 
     async def fake_recover(config, reason="登录失效"):
         calls["count"] += 1
@@ -239,9 +244,52 @@ async def test_monitor_cycle_deduplicates_recovery_and_cooldown_logs(
         await monitor.handle_cookie_expired(CookieExpiredError("expired-3"))
 
     assert calls["count"] == 1
+    monitor.push.send_news.assert_awaited_once()
     assert caplog.text.count("CookieCloud 按需恢复冷却中") == 1
     assert isolated_cookie_cache.is_valid("weibo") is False
     assert isolated_cookie_cache.is_notified("weibo") is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("monitor_type", [WeiboMonitor, HuyaMonitor])
+async def test_expired_alert_retries_only_after_new_verification(
+    monitor_type, isolated_cookie_cache, monkeypatch
+):
+    config = AppConfig(weibo_uids="1", huya_rooms="1")
+    monitor = monitor_type(config)
+    platform = monitor.platform_name
+    monkeypatch.setattr("src.monitors.weibo.monitor.get_config", lambda **kw: config)
+    monkeypatch.setattr("src.monitors.huya_monitor.get_config", lambda **kw: config)
+    monitor.get_info = AsyncMock(side_effect=CookieExpiredError("expired"))
+    await monitor.handle_cookie_expired(CookieExpiredError("expired"))
+    assert not isolated_cookie_cache.is_notified(platform)
+    monitor.push = AsyncMock()
+    monitor.push.send_news.side_effect = [
+        {"results": {}, "errors": ["failed"]},
+        {"results": {"ops": True}, "errors": []},
+    ]
+    await monitor.run()
+    assert not isolated_cookie_cache.is_notified(platform)
+    await monitor.run()
+    assert isolated_cookie_cache.is_notified(platform)
+    await monitor.run()
+    assert monitor.push.send_news.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_failed_cookie_update_does_not_suppress_next_notice(isolated_cookie_cache):
+    config = AppConfig(weibo_cookie="SUB=changed")
+    push = AsyncMock()
+    push.send_news.side_effect = [
+        {"results": {}, "errors": ["failed"]},
+        {"results": {"ops": True}, "errors": []},
+    ]
+    for _ in range(3):
+        await notify.notify_weibo_cookie_transition(
+            config, source="test", cookie_updated=True, push=push
+        )
+    assert push.send_news.await_count == 2
+    push.close.assert_not_awaited()
 
 
 @pytest.mark.asyncio

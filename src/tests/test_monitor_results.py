@@ -1,9 +1,15 @@
-from unittest.mock import AsyncMock
+import json
+from collections import deque
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from src.jobs.execution import ExecutionService
+from src.monitors.bilibili_monitor import BilibiliMonitor
+from src.monitors.douyin_monitor import DouyinMonitor
 from src.monitors.douyu_monitor import DouyuMonitor
+from src.monitors.huya_monitor import HuyaMonitor
+from src.monitors.xhs_monitor import XhsMonitor
 from src.settings.config import AppConfig
 
 
@@ -39,8 +45,6 @@ async def test_target_failures_reach_history(monkeypatch, tmp_path, successes, s
 
 @pytest.mark.asyncio
 async def test_bilibili_batches_and_falls_back_for_missing_uid(monkeypatch):
-    from src.monitors.bilibili_monitor import BilibiliMonitor
-
     cfg = AppConfig(bilibili_uids="1,2,3", bilibili_concurrency=10)
     monkeypatch.setattr("src.monitors.bilibili_monitor.get_config", lambda **kw: cfg)
     monitor = BilibiliMonitor(cfg)
@@ -53,6 +57,58 @@ async def test_bilibili_batches_and_falls_back_for_missing_uid(monkeypatch):
     result = await monitor.run()
     assert result.succeeded == 3
     assert [c.args[0] for c in monitor._live_batch.await_args_list] == [["1", "2", "3"], ["2"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["WORD", "COMMON_SQUARE", "DRAW"])
+async def test_bilibili_dynamic_preserves_description_in_outbox(kind):
+    cfg = AppConfig(push_channel_list=[{"type": "demo", "name": "test"}])
+    monitor = BilibiliMonitor(cfg)
+    monitor.db = AsyncMock()
+    monitor.old_dynamic_dict["1"] = deque(["old"])
+    monitor._get_buvid3 = AsyncMock(return_value="")
+    response = AsyncMock(status=200)
+    item = {
+        "type": f"DYNAMIC_TYPE_{kind}",
+        "id_str": "new",
+        "modules": {"module_dynamic": {"desc": {"text": "动态正文"}}},
+    }
+    response.json.return_value = {"code": 0, "data": {"items": [item]}}
+    session = MagicMock()
+    session.get.return_value.__aenter__.return_value = response
+    monitor._get_session = AsyncMock(return_value=session)
+    await monitor.query_dynamic("1")
+    call = monitor.db.execute_update.await_args
+    assert call.args[1]["dynamic_text"] == "动态正文"
+    (event,) = call.kwargs["notifications"]
+    assert json.loads(event["payload"])["description"] == "动态正文"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("monitor_type", [HuyaMonitor, DouyinMonitor, DouyuMonitor])
+@pytest.mark.parametrize("status", ["0", "1"])
+async def test_new_room_only_announces_a_live_stream(monitor_type, status):
+    monitor = monitor_type(AppConfig(huya_rooms="1"))
+    data = {"name": "主播", "is_live": status}
+    monitor.get_info = AsyncMock(return_value=data)
+    monitor.save_snapshot = AsyncMock()
+    monitor.push_notification = AsyncMock()
+    assert await monitor.process_room("1") is True
+    monitor.save_snapshot.assert_awaited_once()
+    if status == "1":
+        monitor.push_notification.assert_awaited_once_with(data, 1)
+    else:
+        monitor.push_notification.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_xhs_unchanged_note_is_success_without_push():
+    monitor = XhsMonitor(AppConfig())
+    monitor.old_data_dict["1"] = ("1", "name", "title", "old")
+    monitor.get_info = AsyncMock(return_value={"user_name": "name", "note_id": "old"})
+    monitor.push_notification = AsyncMock()
+    assert await monitor.process_user("1") is True
+    monitor.push_notification.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -103,11 +103,11 @@ class WeiboCookie:
             await super().handle_cookie_expired(error)
             self._cookie_expired_handled = True
 
-    async def push_cookie_expired_notification(self):
+    async def push_cookie_expired_notification(self) -> bool:
         """发送Cookie失效提醒"""
         if not self.push:
             self.logger.warning("推送服务未初始化，无法发送Cookie失效提醒")
-            return
+            return False
 
         try:
             await self.send_push_news(
@@ -122,5 +122,7 @@ class WeiboCookie:
                 extend_data={"hide_visible_jump_url": True},
             )
             self.logger.info("已发送Cookie失效提醒")
+            return True
         except Exception as e:
             self.logger.error(f"发送Cookie失效提醒失败: {e}")
+            return False

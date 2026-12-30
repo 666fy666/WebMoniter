@@ -6,6 +6,7 @@ from pathlib import Path
 from aiohttp import ClientResponseError, FormData
 
 from . import PushChannel
+from .rich_text import html_body
 
 
 class TelegramBot(PushChannel):
@@ -34,6 +35,9 @@ class TelegramBot(PushChannel):
         max_chars: int,
     ) -> str:
         """构造不会截断 HTML 标签的 Telegram 文本。"""
+        title_budget = max_chars - len("\n\n") - (len("\n点击查看") if jump_url else 0)
+        if len(title) > title_budget:
+            title = title[: title_budget - 2] + "……"
         prefix_parts = [f"<b>{html.escape(title)}</b>"]
         if jump_url:
             prefix_parts.append(f'<a href="{html.escape(jump_url, quote=True)}">点击查看</a>')
@@ -44,9 +48,9 @@ class TelegramBot(PushChannel):
 
         plain_content = self._strip_html(content)
         visible_prefix = self._strip_html(prefix)
-        available = max(0, max_chars - len(visible_prefix) - 4)
+        available = max(0, max_chars - len(visible_prefix) - 2)
         if len(plain_content) > available:
-            plain_content = plain_content[: max(0, available - 2)].rstrip() + "……"
+            plain_content = plain_content[: max(0, available - 2)].rstrip() + "……"[:available]
         return f"{prefix}\n\n{html.escape(plain_content)}"
 
     async def push(self, title, content, jump_url=None, pic_url=None, extend_data=None):
@@ -59,7 +63,7 @@ class TelegramBot(PushChannel):
         local_pic_path = None
         if extend_data and isinstance(extend_data, dict):
             local_pic_path = extend_data.get("local_pic_path")
-        rich_html = bool(extend_data and extend_data.get("_rich_text_format") == "html")
+        content = html_body(content, extend_data)
         if local_pic_path:
             local_path = Path(str(local_pic_path))
         else:
@@ -70,23 +74,12 @@ class TelegramBot(PushChannel):
             push_url = f"https://api.telegram.org/bot{self.api_token}/sendPhoto"
 
             # 构建图片说明文字（caption），Telegram 限制为最多 1024 个字符
-            if rich_html:
-                caption = self._build_rich_message(title, content, jump_url, 1024)
-                parse_mode = "HTML"
-            else:
-                caption_parts = [f"*{title}*"]
-                if jump_url:
-                    caption_parts.append(f"[点击查看]({jump_url})")
-                caption_parts.append(f"\n`{content}`")
-                caption = "\n".join(caption_parts)
-                if len(caption) > 1024:
-                    caption = caption[:1018] + "......"
-                parse_mode = "Markdown"
+            caption = self._build_rich_message(title, content, jump_url, 1024)
 
             form = FormData()
             form.add_field("chat_id", self.chat_id)
             form.add_field("caption", caption)
-            form.add_field("parse_mode", parse_mode)
+            form.add_field("parse_mode", "HTML")
             try:
                 with local_path.open("rb") as f:
                     form.add_field(
@@ -118,22 +111,10 @@ class TelegramBot(PushChannel):
         push_url = f"https://api.telegram.org/bot{self.api_token}/sendMessage"
         headers = {"Content-Type": "application/json"}
 
-        # 构建消息文本
-        if rich_html:
-            text = self._build_rich_message(title, content, jump_url, 4096)
-            parse_mode = "HTML"
-        else:
-            text_parts = [f"*{title}*"]
-            if jump_url:
-                text_parts.append(f"[点击查看]({jump_url})")
-            text_parts.append(f"\n`{content}`")
-            text = "\n".join(text_parts)
-            parse_mode = "Markdown"
-
         body = {
             "chat_id": self.chat_id,
-            "text": text,
-            "parse_mode": parse_mode,
+            "text": self._build_rich_message(title, content, jump_url, 4096),
+            "parse_mode": "HTML",
         }
         if pic_url is not None:
             body["link_preview_options"] = {"is_disabled": False, "url": pic_url}

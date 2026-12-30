@@ -14,6 +14,13 @@ RichTextFormat = Literal["plain", "markdown", "html"]
 _MARKDOWN_SPECIAL_RE = re.compile(r"([\\`*_{}\[\]()#+\-.!|>])")
 
 
+def html_body(content: str, extend_data: dict | None) -> str:
+    """仅保留由推送管理器渲染的 HTML，普通正文按原文显示。"""
+    if extend_data and extend_data.get("_rich_text_format") == "html":
+        return content
+    return html.escape(content)
+
+
 def _safe_http_url(value: object) -> str:
     """仅保留可作为推送链接目标的 HTTP(S) URL。"""
     raw = str(value or "").strip()

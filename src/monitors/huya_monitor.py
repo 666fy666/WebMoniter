@@ -181,7 +181,8 @@ class HuyaMonitor(BaseMonitor):
                 self.logger.info(f"新录入主播: {data['name']}（首次创建数据库，跳过推送）")
             else:
                 self.logger.info(f"新录入主播: {data['name']}")
-                await self.push_notification(data, 1)
+                if data["is_live"] == "1":
+                    await self.push_notification(data, 1)
         return True
 
     async def push_notification(self, data: dict, res: int):
@@ -227,11 +228,11 @@ class HuyaMonitor(BaseMonitor):
             self.logger.error(f"推送失败: {e}")
             raise
 
-    async def push_cookie_expired_notification(self):
+    async def push_cookie_expired_notification(self) -> bool:
         """发送Cookie失效提醒"""
-        await super().push_cookie_expired_notification()  # 调用基类方法检查推送服务
         if not self.push:
-            return
+            self.logger.warning("推送服务未初始化，无法发送Cookie失效提醒")
+            return False
 
         try:
             await self.send_push_news(
@@ -245,8 +246,10 @@ class HuyaMonitor(BaseMonitor):
                 btntxt="前往登录",
             )
             self.logger.info("已发送Cookie失效提醒")
+            return True
         except Exception as e:
             self.logger.error(f"发送Cookie失效提醒失败: {e}")
+            return False
 
     @property
     def platform_name(self) -> str:
@@ -261,6 +264,7 @@ class HuyaMonitor(BaseMonitor):
 
     async def run(self) -> TaskResult:
         """运行监控"""
+        self._cookie_notice_attempted = False
         # 热重载：重新加载config.yml文件中的配置（如果文件被修改）
         new_config = get_config(reload=False)  # 使用自动检测，不需要强制重载
         self.config = new_config
@@ -295,10 +299,11 @@ class HuyaMonitor(BaseMonitor):
                         self.logger.info("Cookie验证成功，已恢复有效状态")
                         verification_success = True
                         break
-                    except CookieExpiredError:
+                    except CookieExpiredError as exc:
                         verification_errors += 1
                         # 如果所有验证都失败，才跳过执行
                         if verification_errors >= max_verification_attempts:
+                            await self.handle_cookie_expired(exc)
                             self.logger.warning(
                                 "%s Cookie验证失败（已尝试%d个房间），跳过本次执行",
                                 self.monitor_name,

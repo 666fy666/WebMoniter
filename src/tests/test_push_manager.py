@@ -1,10 +1,14 @@
 """UnifiedPushManager 内容截断与调用链测试。"""
 
 import asyncio
+import json
 import logging
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
+from src.jobs.log_manager import _current_job_id
 from src.push_channel import manager as manager_module
 from src.push_channel.manager import (
     UnifiedPushManager,
@@ -12,6 +16,7 @@ from src.push_channel.manager import (
     build_push_manager,
 )
 from src.push_channel.rich_text import RichTextBuilder
+from src.services import notifications
 
 
 class _FakeChannel:
@@ -84,6 +89,9 @@ async def test_build_push_manager_skips_and_closes_failed_initialized_channel(mo
     class GoodChannel:
         name = "good"
 
+        async def push(self, **kwargs):
+            return {"status": "success"}
+
         async def initialize(self) -> None:
             return None
 
@@ -107,6 +115,9 @@ async def test_build_push_manager_skips_and_closes_failed_initialized_channel(mo
     assert push_manager is not None
     assert push_manager.push_channels == [good]
     assert broken.closed is True
+    result = await push_manager.send_news("title", "body", "")
+    assert list(result["results"]) == ["good"]
+    assert result["errors"] == ["broken: 初始化失败"]
     await push_manager.close()
 
 
@@ -237,6 +248,72 @@ def test_rich_text_inline_emoji_truncation_falls_back_to_alt_text() -> None:
 
     assert truncated == "[泪]……"
     assert "https://" not in truncated
+
+
+@pytest.mark.asyncio
+async def test_cancelled_channel_does_not_acknowledge_or_cancel_siblings():
+    cancelled = _RecordingChannel("cancelled")
+    cancelled.push = AsyncMock(side_effect=asyncio.CancelledError)
+    manager = UnifiedPushManager([cancelled, _RecordingChannel("ok")])
+    result = await manager.send_news("title", "body", "")
+    assert list(result["results"]) == ["ok"]
+    assert result["errors"] == ["cancelled: 推送已取消"]
+
+
+@pytest.mark.asyncio
+async def test_outbox_preserves_channel_content_and_scopes_job_context(monkeypatch):
+    destinations = [
+        {"type": "demo", "name": name, "token": "private"} for name in ("plain", "html", "bad")
+    ]
+    channels = [_RecordingChannel(dest["name"]) for dest in destinations]
+    for channel in channels:
+        channel.type = "demo"
+    channels[1].rich_text_format = "html"
+
+    def describe(channel):
+        if channel.name == "bad":
+            raise ValueError("bad")
+        return RichTextBuilder().link(channel.name, "https://example.test/link").build()
+
+    change = notifications.Change("weibo", "user", destinations)
+    change.enqueue(
+        dict(
+            title="title",
+            description="fallback",
+            description_func=describe,
+            to_url="https://example.test/detail",
+            extend_data={"avatar_url": "icon", "hide_visible_jump_url": True},
+        ),
+        channels,
+    )
+    contexts = []
+
+    async def build(dest, *args):
+        contexts.append(_current_job_id.get())
+        return UnifiedPushManager([channels[destinations.index(dest[0])]])
+
+    monkeypatch.setattr(notifications, "build_push_manager", build)
+    config = SimpleNamespace(push_channel_list=destinations)
+    token = _current_job_id.set("weather_push")
+    try:
+        for event in change.events:
+            assert "private" not in event["payload"]
+            assert "description_func" not in json.loads(event["payload"])
+            row = (event["event_id"], event["platform"], event["channel"], event["payload"], 0)
+            await notifications._deliver(AsyncMock(), row, config)
+            assert _current_job_id.get() == "weather_push"
+    finally:
+        _current_job_id.reset(token)
+    assert contexts == ["weibo_monitor"] * 3
+    assert [c.sent[0]["content"] for c in channels] == [
+        "plain",
+        '<a href="https://example.test/link">html</a>',
+        "fallback",
+    ]
+    for channel in channels:
+        extra = channel.sent[0]["extend_data"]
+        assert extra["avatar_url"] == "icon" and extra["hide_visible_jump_url"]
+        assert "_monitor_job_id" not in extra
 
 
 @pytest.mark.asyncio

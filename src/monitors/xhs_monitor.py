@@ -201,7 +201,7 @@ class XhsMonitor(BaseMonitor):
             old_info = self.old_data_dict[profile_id]
             if not self.check_info(new_data, old_info):
                 self.logger.debug(f"{new_data['user_name']} 最近在摸鱼🐟")
-                return False
+                return True
 
             sql = (
                 "UPDATE xhs SET user_name=%(user_name)s, latest_note_title=%(latest_note_title)s, "

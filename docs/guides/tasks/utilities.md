@@ -2,6 +2,8 @@
 
 [任务索引](../tasks.md#scheduled) · [多账号写法](checkin.md#accounts) · [推送设置](../push-channels.md#routing)
 
+天气和双色球通知按投递结果记录任务状态。全部通道成功时记为成功，部分通道失败时记为部分成功，没有可用通道或全部投递失败时记为失败。免打扰时段内记为跳过。
+
 <a id="weather"></a>
 
 ## 天气推送

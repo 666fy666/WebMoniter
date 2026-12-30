@@ -14,6 +14,7 @@ from typing import Any
 
 import aiohttp
 
+from src.jobs.task_outcome import TASK_FAILED, TASK_PARTIAL, TASK_SKIPPED, TASK_SUCCESS, TaskOutcome
 from src.push_channel.manager import UnifiedPushManager, build_push_manager
 from src.settings.config import AppConfig, is_in_quiet_hours, parse_checkin_time
 
@@ -95,6 +96,33 @@ async def push_manager_context(
         finally:
             if push is not None:
                 await push.close()
+
+
+async def send_scheduled_notice(
+    config: AppConfig,
+    logger: logging.Logger,
+    push_channels: list[str],
+    *,
+    title: str,
+    content: str,
+    to_url: str = "",
+) -> TaskOutcome:
+    """仅用于以投递为任务目标的通知，签到等任务仍以业务结果为准。"""
+    if is_in_quiet_hours(config):
+        return TASK_SKIPPED
+    async with push_manager_context(config, logger, push_channels=push_channels) as push:
+        if push is None:
+            logger.warning("没有可用的推送通道")
+            return TASK_FAILED
+        if to_url:
+            result = await push.send_news(
+                title=title, description=content, to_url=to_url, btntxt="查看详情"
+            )
+        else:
+            result = await push.send_text(title=title, content=content)
+        if not result["results"]:
+            return TASK_FAILED
+        return TASK_PARTIAL if result["errors"] else TASK_SUCCESS
 
 
 async def send_news_if_allowed(

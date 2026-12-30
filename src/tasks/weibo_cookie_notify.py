@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import logging
 import time
+from contextlib import nullcontext
 from typing import Any
 
 from src.push_channel.rich_text import RichText
@@ -66,12 +67,12 @@ def build_weibo_cookie_status_message(
     if recovered:
         return (
             "🍪 微博 Cookie 已恢复",
-            "微博 Cookie 已恢复，监控已继续工作。\n" f"恢复方式：{source_text}",
+            f"微博 Cookie 已恢复，监控已继续工作。\n恢复方式：{source_text}",
         )
     if cookie_updated:
         return (
             "🍪 微博 Cookie 已更新",
-            "已通过 CookieCloud 更新微博 Cookie。\n" f"{_sub_status_text(sub_rotated)}",
+            f"已通过 CookieCloud 更新微博 Cookie。\n{_sub_status_text(sub_rotated)}",
         )
     return None
 
@@ -82,7 +83,7 @@ async def send_weibo_cookie_status_notification(
     title: str,
     description: str,
     push: Any | None = None,
-) -> None:
+) -> bool:
     """复用微博失效提醒的通道与推送方式发送状态通知。"""
     payload = {
         "title": title,
@@ -92,29 +93,29 @@ async def send_weibo_cookie_status_notification(
         "btntxt": "打开微博",
         "extend_data": {"hide_visible_jump_url": True},
     }
-    if push is not None:
-        try:
-            await push.send_news(**payload)
+    context = (
+        nullcontext(push)
+        if push is not None
+        else push_manager_context(
+            config,
+            logger,
+            push_channels=config.weibo_push_channels,
+            init_fail_prefix="微博 Cookie 状态提醒：",
+        )
+    )
+    try:
+        async with context as manager:
+            if manager is None:
+                logger.warning("未配置任何推送通道，无法发送微博 Cookie 状态提醒")
+                return False
+            result = await manager.send_news(**payload)
+            if not result or not result.get("results"):
+                return False
             logger.info("已发送微博 Cookie 状态提醒：%s", title)
-        except Exception as exc:  # noqa: BLE001
-            logger.error("发送微博 Cookie 状态提醒失败: %s", exc)
-        return
-
-    channels = list(getattr(config, "weibo_push_channels", None) or [])
-    async with push_manager_context(
-        config,
-        logger,
-        push_channels=channels,
-        init_fail_prefix="微博 Cookie 状态提醒：",
-    ) as manager:
-        if manager is None:
-            logger.warning("未配置任何推送通道，无法发送微博 Cookie 状态提醒")
-            return
-        try:
-            await manager.send_news(**payload)
-            logger.info("已发送微博 Cookie 状态提醒：%s", title)
-        except Exception as exc:  # noqa: BLE001
-            logger.error("发送微博 Cookie 状态提醒失败: %s", exc)
+            return True
+    except Exception as exc:
+        logger.error("发送微博 Cookie 状态提醒失败: %s", type(exc).__name__)
+        return False
 
 
 async def notify_weibo_cookie_transition(
@@ -159,14 +160,15 @@ async def notify_weibo_cookie_transition(
         if message is None:
             return transitioned
         title, description = message
-        await send_weibo_cookie_status_notification(
+        sent = await send_weibo_cookie_status_notification(
             config,
             title=title,
             description=description,
             push=push,
         )
-        _last_notice_cookie_hash = cookie_hash
-        _last_notice_at = time.time()
+        if sent:
+            _last_notice_cookie_hash = cookie_hash
+            _last_notice_at = time.time()
         return transitioned
 
 

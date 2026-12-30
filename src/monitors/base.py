@@ -41,6 +41,7 @@ class BaseMonitor(ABC):
         self._anonymous: dict[str, tuple[ClientSession, bool]] = {}
         self.db: AsyncDatabase | None = None
         self.push: UnifiedPushManager | None = None
+        self._cookie_notice_attempted = False
         self.logger = logging.getLogger(self.__class__.__name__)
 
     async def _get_session(self) -> ClientSession:
@@ -129,11 +130,11 @@ class BaseMonitor(ABC):
         """发送推送消息；未配置推送通道时静默跳过。"""
         change = current_change.get()
         if change and change.sql:
-            change.enqueue(kwargs)
+            change.enqueue(kwargs, getattr(self.push, "push_channels", ()))
             return
         if self.push:
             result = await self.push.send_news(**kwargs)
-            if result and result.get("errors"):
+            if not result or not result.get("results"):
                 raise RuntimeError("通知发送失败")
 
     def skip_if_no_targets(self, targets: list[str] | None, target_label: str) -> bool:
@@ -209,18 +210,15 @@ class BaseMonitor(ABC):
         """
         platform = self.platform_name
 
-        # 如果Cookie已经被标记为过期，跳过重复处理（避免并发任务产生大量重复日志）
-        if not cookie_cache.is_valid(platform):
-            self.logger.debug("Cookie已标记为过期，跳过重复处理: %s", error)
+        # 同轮并发目标只尝试一次。上轮未送达时，确认仍过期后可再提醒。
+        if self._cookie_notice_attempted or cookie_cache.is_notified(platform):
             return
+        self._cookie_notice_attempted = True
+        if cookie_cache.is_valid(platform):
+            self.logger.error("检测到Cookie失效: %s", error)
+            await cookie_cache.mark_expired(platform)
 
-        # 首次检测到Cookie失效，记录日志并标记
-        self.logger.error("检测到Cookie失效: %s", error)
-        await cookie_cache.mark_expired(platform)
-
-        # 只有在未发送过提醒时才发送
-        if not cookie_cache.is_notified(platform):
-            await self.push_cookie_expired_notification()
+        if await self.push_cookie_expired_notification() and not cookie_cache.is_valid(platform):
             await cookie_cache.mark_notified(platform)
 
     async def mark_cookie_valid(self) -> None:
@@ -230,18 +228,14 @@ class BaseMonitor(ABC):
             await cookie_cache.mark_valid(platform)
             self.logger.info("%s Cookie已恢复有效", self.monitor_name)
 
-    async def push_cookie_expired_notification(self) -> None:
+    async def push_cookie_expired_notification(self) -> bool:
         """
         发送Cookie失效提醒 - 子类应重写此方法以提供平台特定的通知内容
 
         默认实现为空，子类应提供具体的通知标题、描述和链接
         """
-        if not self.push:
-            self.logger.warning("推送服务未初始化，无法发送Cookie失效提醒")
-            return
-
-        # 默认实现，子类应重写
         self.logger.warning("%s Cookie失效提醒未实现", self.monitor_name)
+        return False
 
     async def __aenter__(self):
         """异步上下文管理器入口"""

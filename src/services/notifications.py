@@ -10,12 +10,15 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import wraps
 
+from src.jobs.log_manager import _current_job_id
+from src.jobs.metadata import MONITOR_SPECS
 from src.push_channel.manager import build_push_manager
 from src.push_channel.rich_text import RichText
 from src.settings.config import get_config
 from src.storage.database import AsyncDatabase
 
 logger = logging.getLogger(__name__)
+_MONITOR_JOB_IDS = {spec.config_section: spec.job_id for spec in MONITOR_SPECS}
 _worker: asyncio.Task | None = None
 _wake = asyncio.Event()
 
@@ -42,19 +45,29 @@ class Change:
     params: dict = field(default_factory=dict)
     events: list = field(default_factory=list)
 
-    def enqueue(self, message):
+    def enqueue(self, message, push_channels=()):
         data = dict(message)
-        data.pop("description_func", None)
+        describe = data.pop("description_func", None)
         event = data.pop("event_data", {}) or {}
         kind = data.pop("event_type", "")
         key = data.pop("event_key", None) or event.get("dynamic_id") or self.params.get("note_id")
         # 同一直播间可以多次开播，只有具有稳定业务 ID 的动态可跨轮去重。
         identity = [self.platform, self.target, kind, key or uuid.uuid4().hex]
-        if isinstance(data["description"], RichText):
-            data["description"] = data["description"].to_dicts()
-        payload = json.dumps(data, ensure_ascii=False)
+        # 回调依赖当前任务和通道对象，入队前只保存生成的正文。
+        instances = {(c.type, c.name): c for c in push_channels} if describe else {}
+        payload = None
         for dest in self.destinations:
             channel = channel_key(dest)
+            if describe or payload is None:
+                description = data["description"]
+                if describe:
+                    try:
+                        description = describe(instances[(dest["type"], dest.get("name", ""))])
+                    except Exception as exc:
+                        logger.warning("生成通道正文失败，使用默认正文 (%s)", type(exc).__name__)
+                if isinstance(description, RichText):
+                    description = description.to_dicts()
+                payload = json.dumps({**data, "description": description}, ensure_ascii=False)
             digest = hashlib.sha256(json.dumps([*identity, channel]).encode()).hexdigest()
             self.events.append(
                 dict(
@@ -96,9 +109,11 @@ def snapshot(handler):
 
 
 async def _deliver(db, row, config):
-    event_id, channel, payload, attempts = row
+    event_id, platform, channel, payload, attempts = row
     success = False
     manager = None
+    # 后台投递和重试都要使用原监控任务的上下文，不能继承调用方的任务 ID。
+    token = _current_job_id.set(_MONITOR_JOB_IDS.get(platform))
     try:
         destination = next(
             (
@@ -120,6 +135,7 @@ async def _deliver(db, row, config):
     except Exception as exc:
         logger.warning("通知投递失败 %s %s", event_id[:10], type(exc).__name__)
     finally:
+        _current_job_id.reset(token)
         if manager:
             await manager.close()
     retry = 0 if success else min(3600, 15 * 2 ** min(attempts, 8))
@@ -146,7 +162,7 @@ async def drain(db, config, platform=None):
         params["platform"] = platform
     while True:
         rows = await db.execute_query(
-            "SELECT event_id,channel,payload,attempts FROM notification_outbox "
+            "SELECT event_id,platform,channel,payload,attempts FROM notification_outbox "
             "WHERE state='pending' AND due<=:now" + where + " ORDER BY due,event_id LIMIT 4",
             params,
         )

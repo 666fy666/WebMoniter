@@ -1,9 +1,11 @@
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from html import escape
 
 import aiosmtplib
 
 from . import PushChannel
+from .rich_text import html_body
 
 
 class Email(PushChannel):
@@ -37,11 +39,11 @@ class Email(PushChannel):
         message["From"] = self.sender_email
         message["To"] = self.receiver_email
 
-        body = f"{content}"
+        body = html_body(content, extend_data).replace("\n", "<br>")
         if jump_url:
-            body += f'<br><a href="{jump_url}">点击查看详情</a>'
+            body += f'<br><a href="{escape(jump_url)}">点击查看详情</a>'
         if pic_url is not None:
-            body += f'<br><img src="{pic_url}">'
+            body += f'<br><img src="{escape(pic_url)}">'
         message.attach(MIMEText(body, "html", "utf-8"))
 
         try:

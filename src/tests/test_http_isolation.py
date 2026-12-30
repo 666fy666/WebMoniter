@@ -77,3 +77,31 @@ async def test_real_wire_headers_and_cross_origin_redirect():
             finally:
                 await push.close()
                 await monitor.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["GET", "POST"])
+async def test_webhook_preserves_query_values_and_body(method):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    received = []
+
+    async def receive(request):
+        received.append((dict(request.query), await request.json() if method == "POST" else None))
+        return web.Response(text="ok")
+
+    app = web.Application()
+    app.router.add_route(method, "/", receive)
+    async with TestServer(app) as server:
+        url = str(server.make_url("/")) + "?t={{title}}&c={{content}}&fixed=1"
+        destination = dict(name="wire", type="webhook", webhook_url=url, request_method=method)
+        push = await build_push_manager([destination], None, logging.getLogger())
+        title, content = "A&B + #", "100%\n#话题# &fixed=2 + / ?"
+        async with push:
+            result = await push.send_news(title=title, description=content, to_url="")
+        assert not result["errors"]
+        ((query, body),) = received
+        assert query == {"t": title, "c": content, "fixed": "1"}
+        if method == "POST":
+            assert body == {"btntxt": "阅读全文", "author": "FengYu"}

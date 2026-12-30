@@ -18,9 +18,9 @@ from typing import Any
 import requests
 
 from src.jobs.registry import register_task
-from src.jobs.task_outcome import TASK_FAILED, TASK_SUCCESS
-from src.push_channel.manager import UnifiedPushManager, build_push_manager
-from src.settings.config import AppConfig, get_config, is_in_quiet_hours, parse_checkin_time
+from src.jobs.task_outcome import TASK_FAILED, TaskOutcome
+from src.settings.config import AppConfig, get_config, parse_checkin_time
+from src.tasks.common import send_scheduled_notice
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +72,7 @@ def _fetch_weather(city_code: str) -> dict[str, Any] | None:
 
 def _build_message(data: dict[str, Any]) -> str:
     city = data.get("cityInfo", {}).get("city", "")
-    today = data.get("data", {}).get("forecast", [{}])[0]
+    today = (data.get("data", {}).get("forecast") or [{}])[0]
     d = data.get("data", {})
 
     lines: list[str] = []
@@ -125,7 +125,7 @@ def _build_message(data: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-async def run_weather_push_once() -> bool:
+async def run_weather_push_once() -> TaskOutcome:
     """执行一次天气推送任务。"""
     app_cfg = get_config(reload=False)
     cfg = WeatherConfig.from_app_config(app_cfg)
@@ -133,45 +133,14 @@ async def run_weather_push_once() -> bool:
         return TASK_FAILED
 
     data = _fetch_weather(cfg.city_code)
-    if not data:
+    if not data or not (data.get("data") or {}).get("forecast"):
+        logger.error("天气推送未获取到当日预报")
         return TASK_FAILED
 
     msg = _build_message(data)
     title = f"今日天气：{data.get('cityInfo', {}).get('city', '')}"
 
-    import aiohttp
-
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
-        push: UnifiedPushManager | None = await build_push_manager(
-            app_cfg.push_channel_list,
-            session,
-            logger,
-            init_fail_prefix="天气推送：",
-            channel_names=cfg.push_channels or None,
-        )
-        if push and not is_in_quiet_hours(app_cfg):
-            try:
-                city_info = data.get("cityInfo", {})
-                today = (data.get("data", {}) or {}).get("forecast", [{}])[0]
-                await push.send_text(
-                    title=title or "天气推送",
-                    content=msg,
-                    event_type="weather",
-                    event_data={
-                        "city": city_info.get("city"),
-                        "date": today.get("ymd"),
-                        "week": today.get("week"),
-                        "weather_type": today.get("type"),
-                        "high": today.get("high"),
-                        "low": today.get("low"),
-                    },
-                )
-            except Exception as exc:  # pragma: no cover
-                logger.error("天气推送：发送失败：%s", exc, exc_info=True)
-            finally:
-                await push.close()
-
-    return TASK_SUCCESS
+    return await send_scheduled_notice(app_cfg, logger, cfg.push_channels, title=title, content=msg)
 
 
 def _get_weather_trigger_kwargs(config: AppConfig) -> dict:

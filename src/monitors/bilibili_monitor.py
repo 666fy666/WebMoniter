@@ -183,27 +183,23 @@ class BilibiliMonitor(BaseMonitor):
 
         module_dynamic = modules.get("module_dynamic") or {}
         major = module_dynamic.get("major") or {}
-        content = ""
-        pic_url = ""
+        opus = major.get("opus") or {}
+        summary = (opus.get("summary") or {}).get("text") or ""
+        content = (module_dynamic.get("desc") or {}).get("text") or summary
+        pics = opus.get("pics") or []
+        pic_url = pics[0].get("url", "") if pics else ""
         title_msg = "发动态了"
         if dynamic_type == "DYNAMIC_TYPE_FORWARD":
-            content = (module_dynamic.get("desc") or {}).get("text", "")
             title_msg = "转发了动态"
         elif dynamic_type == "DYNAMIC_TYPE_DRAW":
-            opus = major.get("opus") or {}
-            content = (opus.get("summary") or {}).get("text", "")
-            pics = opus.get("pics") or []
-            pic_url = pics[0].get("url", "") if pics else ""
+            content = summary or content
         elif dynamic_type == "DYNAMIC_TYPE_AV":
             archive = major.get("archive") or {}
-            content = archive.get("title", "")
-            pic_url = archive.get("cover", "")
+            content = archive.get("title") or content
+            pic_url = archive.get("cover") or pic_url
             title_msg = "投稿了"
         elif dynamic_type == "DYNAMIC_TYPE_ARTICLE":
-            opus = major.get("opus") or {}
-            content = opus.get("title", "")
-            pics = opus.get("pics") or []
-            pic_url = pics[0].get("url", "") if pics else ""
+            content = opus.get("title") or content
             title_msg = "投稿了"
 
         self.old_dynamic_dict[uid].append(dynamic_id)

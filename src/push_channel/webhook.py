@@ -1,3 +1,5 @@
+from urllib.parse import quote
+
 from aiohttp import ClientResponseError
 
 from . import PushChannel
@@ -19,7 +21,9 @@ class Webhook(PushChannel):
             self.logger.warning(f"【推送_{self.name}】推送地址为空，跳过推送")
             return {"status": "skipped"}
 
-        push_url = self.webhook_url.replace("{{title}}", title).replace("{{content}}", content)
+        push_url = self.webhook_url.replace("{{title}}", quote(title, safe="")).replace(
+            "{{content}}", quote(content, safe="")
+        )
 
         try:
             session = await self._get_session()

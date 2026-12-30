@@ -338,6 +338,10 @@ class WeiboMonitor(
 
     async def run(self) -> TaskResult:
         """运行监控"""
+        self._cookie_notice_attempted = False
+        self._cookie_expired_handled = False
+        self._cookiecloud_recovery_attempted = False
+        self._cookiecloud_recovery_ok = False
         # 热重载：重新加载config.yml文件中的配置（如果文件被修改）
         old_cookie = self.weibo_config.cookie
         new_config = await self.read_config()
@@ -388,7 +392,7 @@ class WeiboMonitor(
                         self.logger.info("Cookie验证成功，已恢复有效状态")
                         verification_success = True
                         break
-                    except CookieExpiredError:
+                    except CookieExpiredError as exc:
                         verification_errors += 1
                         # 如果所有验证都失败，才跳过执行
                         if verification_errors >= max_verification_attempts:
@@ -397,6 +401,7 @@ class WeiboMonitor(
                             if recovered_after_verify:
                                 verification_success = True
                                 break
+                            await self.handle_cookie_expired(exc)
                             self.logger.warning(
                                 "%s Cookie验证失败（已尝试%d个用户），跳过本次执行",
                                 self.monitor_name,

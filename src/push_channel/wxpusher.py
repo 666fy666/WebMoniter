@@ -1,6 +1,9 @@
+from html import escape
+
 from aiohttp import ClientResponseError
 
 from . import PushChannel
+from .rich_text import html_body
 
 
 class WxPusher(PushChannel):
@@ -31,9 +34,9 @@ class WxPusher(PushChannel):
         # 根据content_type决定内容格式
         if self.content_type == 2:  # HTML格式
             message_content = f"""<div style="font-family: Arial, sans-serif;">
-<h2>{title}</h2>
-<p style="white-space: pre-wrap;">{content}</p>
-{f'<p><a href="{jump_url}" style="display: inline-block; padding: 10px 20px; background-color: #007bff; color: white; text-decoration: none; border-radius: 5px;">阅读全文</a></p>' if jump_url else ''}
+<h2>{escape(title)}</h2>
+<p style="white-space: pre-wrap;">{html_body(content, extend_data)}</p>
+{f'<p><a href="{escape(jump_url)}" style="display: inline-block; padding: 10px 20px; background-color: #007bff; color: white; text-decoration: none; border-radius: 5px;">阅读全文</a></p>' if jump_url else ""}
 </div>"""
         elif self.content_type == 3:  # Markdown格式
             message_content = f"## {title}\n\n{content}"
